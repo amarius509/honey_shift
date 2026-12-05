@@ -263,3 +263,36 @@ the frontend must display a connection error.
 - AI analysis is optional.
 - Do not invent missing security evidence.
 - A heartbeat alone does not verify detection.
+## 15. Authentication of agent endpoints (X-API-Key)
+
+Added after v1.0. It is an **additive** change: request and response bodies are unchanged.
+
+Endpoints used by the agent require the HTTP header `X-API-Key: <AGENT_API_KEY>`:
+
+| Method | Endpoint |
+| --- | --- |
+| POST | /api/events |
+| POST | /api/agents/heartbeat |
+| POST | /api/health/report |
+| GET | /api/health/test/pending |
+| GET | /api/agents/{agent_id}/commands |
+
+All other endpoints (dashboard reads, `/api/health/test`, incident resolve, `/api/ping`, `/track/{id}`)
+stay open for now; dashboard login is a separate step.
+
+Missing or wrong key:
+
+HTTP 401
+
+{
+    "status": "error",
+    "message": "Missing or invalid API key"
+}
+
+Server without `AGENT_API_KEY` configured: HTTP 500
+(`"Server misconfigured: AGENT_API_KEY is not set"`) on the endpoints above.
+
+Every rejected request is recorded as an open incident from `BACKEND-GUARD`
+("Unauthorized API access from <ip>: ..."), one incident per source IP that grows
+`event_count`/`risk_score` instead of creating a new row each time.
+The key value that was sent is never stored. Setup: see `docs/API_KEY.md`.

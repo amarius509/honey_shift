@@ -6,11 +6,12 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Request, Query
+from fastapi import Depends, FastAPI, HTTPException, Request, Query
 from fastapi.responses import JSONResponse, Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from auth import require_agent_key
 from generators import (
     generate_canary_csv,
     generate_canary_docx,
@@ -29,7 +30,7 @@ app.add_middleware(
 
 # Căi relative față de folderul proiectului honeyshare/
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-DB_PATH = os.path.join(BASE_DIR, "data", "honeyshare.db")
+DB_PATH = os.environ.get("HONEYSHARE_DB_PATH") or os.path.join(BASE_DIR, "data", "honeyshare.db")
 HONEYFILES_DIR = os.path.join(BASE_DIR, "data", "honeyfiles")
 
 ALLOWED_EVENT_TYPES = {
@@ -360,7 +361,7 @@ def process_security_event(conn: sqlite3.Connection, ev: dict):
     return {"status": "recorded", "event_id": ev["event_id"], "incident_id": incident_id}
 
 
-@app.post("/api/events", status_code=201)
+@app.post("/api/events", status_code=201, dependencies=[Depends(require_agent_key)])
 def submit_event(payload: SecurityEventRequest, request: Request):
     if payload.event_type not in ALLOWED_EVENT_TYPES:
         raise HTTPException(
@@ -435,7 +436,7 @@ def compute_agent_status(last_heartbeat_iso: str) -> str:
         return "OFFLINE"
 
 
-@app.post("/api/agents/heartbeat")
+@app.post("/api/agents/heartbeat", dependencies=[Depends(require_agent_key)])
 def agent_heartbeat(payload: HeartbeatRequest):
     conn = get_db()
     conn.execute(
@@ -478,7 +479,7 @@ def list_agents():
 # ==========================================
 # 8, 9, 10 & 11. HONEYHEALTH
 # ==========================================
-@app.post("/api/health/report", status_code=201)
+@app.post("/api/health/report", status_code=201, dependencies=[Depends(require_agent_key)])
 def submit_health_report(payload: HealthReportRequest):
     conn = get_db()
     conn.execute(
@@ -574,7 +575,7 @@ def start_health_test(payload: HealthTestRequest):
     return {"test_id": test_id, "status": "pending"}
 
 
-@app.get("/api/health/test/pending")
+@app.get("/api/health/test/pending", dependencies=[Depends(require_agent_key)])
 def get_pending_tests(agent_id: str = Query(...)):
     conn = get_db()
     rows = conn.execute(
@@ -964,7 +965,7 @@ def evaluate_access_report(payload: AccessAnalysisRequest):
     }
 
 
-@app.get("/api/agents/{agent_id}/commands")
+@app.get("/api/agents/{agent_id}/commands", dependencies=[Depends(require_agent_key)])
 def fetch_agent_commands(agent_id: str):
     cmds = list(AGENT_COMMANDS.get(agent_id, []))
     AGENT_COMMANDS[agent_id].clear()
