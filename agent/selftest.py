@@ -44,4 +44,4 @@ def loop():
                     run_test(t["test_id"])
         except Exception:
             log.exception("self-test eșuat")
-        time.sleep(2)
+        time.sleep(5)

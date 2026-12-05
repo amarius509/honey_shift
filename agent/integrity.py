@@ -7,7 +7,7 @@ from agent import client, guard
 from agent.generator import load_registry, sha256_file
 
 log = logging.getLogger("honeyshare.integrity")
-CHECK_SECONDS = 15
+CHECK_SECONDS = 30
 
 
 def check_all():
