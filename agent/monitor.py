@@ -10,7 +10,7 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from agent import guard, selftest
-from agent.generator import HONEY_DIR, load_registry
+from agent.generator import HONEY_DIR, REGISTRY, load_registry
 
 AGENT_ID = os.environ.get("AGENT_ID", "AGENT-001")
 
@@ -23,10 +23,23 @@ def now_iso():
 class Handler(FileSystemEventHandler):
     def __init__(self, emit):
         self.emit = emit
-        self.docs = {os.path.abspath(d["path"]): d["document_id"] for d in load_registry()}
+        self.docs = {}
+        self._mtime = None
+        self._refresh()
         self.test_path = os.path.abspath(selftest.TEST_FILE)
 
+    def _refresh(self):
+        """Reîncarcă lista documentelor dacă .registry.json s-a schimbat (documente noi de la backend)."""
+        try:
+            mtime = os.path.getmtime(REGISTRY)
+        except OSError:
+            return
+        if mtime != self._mtime:
+            self._mtime = mtime
+            self.docs = {os.path.abspath(d["path"]): d["document_id"] for d in load_registry()}
+
     def _send(self, event_type, path):
+        self._refresh()
         path = os.path.abspath(path)
         is_test, test_id = False, None
         if path == self.test_path:  # fișierul dedicat self-test-ului

@@ -96,3 +96,12 @@ def get_pending_tests():
         return r.json() if r.status_code == 200 else []
     except (requests.RequestException, ValueError):
         return []
+
+
+def get_documents():
+    """Lista documentelor cunoscute de backend, sau None dacă serverul nu răspunde."""
+    try:
+        r = requests.get(BACKEND_URL + "/api/documents", headers=_headers(), timeout=TIMEOUT)
+        return r.json() if r.status_code == 200 else None
+    except (requests.RequestException, ValueError):
+        return None

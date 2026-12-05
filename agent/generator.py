@@ -40,8 +40,11 @@ def create_honeyfiles():
 
 
 def load_registry():
-    with open(REGISTRY, encoding="utf-8") as f:
-        return json.load(f)
+    try:
+        with open(REGISTRY, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return []
 
 
 if __name__ == "__main__":
