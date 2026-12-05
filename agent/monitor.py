@@ -1,4 +1,4 @@
-"""HoneyShare agent - monitor de fișiere (watchdog/inotify). Deocamdată doar afișează JSON (dry-run)."""
+"""HoneyShare agent - monitor de fișiere (watchdog/inotify). Mod implicit: --dry-run (doar afișează JSON)."""
 import json
 import os
 import sys
@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
+from agent import guard, selftest
 from agent.generator import HONEY_DIR, load_registry
 
 AGENT_ID = os.environ.get("AGENT_ID", "AGENT-001")
@@ -23,15 +24,24 @@ class Handler(FileSystemEventHandler):
     def __init__(self, emit):
         self.emit = emit
         self.docs = {os.path.abspath(d["path"]): d["document_id"] for d in load_registry()}
+        self.test_path = os.path.abspath(selftest.TEST_FILE)
 
     def _send(self, event_type, path):
-        doc_id = self.docs.get(os.path.abspath(path))
-        if doc_id is None:  # fișier necunoscut (ex. .registry.json) -> ignorăm
-            return
+        path = os.path.abspath(path)
+        is_test, test_id = False, None
+        if path == self.test_path:  # fișierul dedicat self-test-ului
+            test_id = selftest.current()
+            if test_id is None or event_type != "FILE_OPENED":
+                return  # în afara unui test, fișierul acesta nu generează evenimente
+            doc_id, is_test = selftest.TEST_DOC_ID, True
+        else:
+            doc_id = self.docs.get(path)
+            if doc_id is None or guard.is_quiet(path):  # necunoscut sau citire proprie a agentului
+                return
         self.emit({
             "event_id": str(uuid.uuid4()), "document_id": doc_id, "agent_id": AGENT_ID,
             "event_type": event_type, "source": "inotify", "timestamp": now_iso(),
-            "process_name": None, "username": None, "is_test": False, "test_id": None,
+            "process_name": None, "username": None, "is_test": is_test, "test_id": test_id,
         })
 
     def on_modified(self, e):
