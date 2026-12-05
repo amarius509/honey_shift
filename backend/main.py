@@ -1,6 +1,8 @@
 import os
 import uuid
 import sqlite3
+import time
+from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -591,9 +593,6 @@ def get_pending_tests(agent_id: str = Query(...)):
     return valid_pending
 
 
-# ==========================================
-# 12, 13 & 14. INCIDENTS
-# ==========================================
 @app.get("/api/incidents")
 def list_incidents():
     conn = get_db()
@@ -642,9 +641,7 @@ def resolve_incident(incident_id: int):
     return updated
 
 
-# ==========================================
-# 15. DASHBOARD STATS
-# ==========================================
+
 @app.get("/api/stats")
 def get_dashboard_stats():
     conn = get_db()
@@ -664,3 +661,71 @@ def get_dashboard_stats():
         "online_agents": online_agents,
         "total_agents": len(agents),
     }
+REQUEST_HISTORY = defaultdict(list)
+BANNED_IPS = {}
+
+RATE_LIMIT_MAX_REQUESTS = 60   # Maxim 60 cereri per minut (suficient pentru polling la 2s)
+RATE_LIMIT_WINDOW_SEC = 60     # Fereastra de timp (60 secunde)
+BAN_DURATION_SEC = 30          # Cât timp rămâne blocat IP-ul atacatorului (30 secunde)
+
+
+@app.middleware("http")
+async def anti_bruteforce_middleware(request: Request, call_next):
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.time()
+
+    
+    if client_ip in BANNED_IPS:
+        if now < BANNED_IPS[client_ip]:
+            retry_after = int(BANNED_IPS[client_ip] - now) + 1
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "status": "error",
+                    "message": f"Too many requests (Brute Force protection). Try again in {retry_after}s.",
+                },
+            )
+        else:
+            del BANNED_IPS[client_ip]
+
+  
+    REQUEST_HISTORY[client_ip] = [
+        ts for ts in REQUEST_HISTORY[client_ip] if now - ts < RATE_LIMIT_WINDOW_SEC
+    ]
+    REQUEST_HISTORY[client_ip].append(now)
+
+    
+    if len(REQUEST_HISTORY[client_ip]) > RATE_LIMIT_MAX_REQUESTS:
+        BANNED_IPS[client_ip] = now + BAN_DURATION_SEC
+        REQUEST_HISTORY[client_ip].clear()
+
+        
+        try:
+            conn = get_db()
+            ts_iso = utc_now_iso()
+            conn.execute(
+                """
+                INSERT INTO incidents (agent_id, risk_score, severity, status, first_seen, last_seen, event_count, summary)
+                VALUES (?, 85, 'high', 'open', ?, ?, 1, ?)
+                """,
+                (
+                    "BACKEND-GUARD",
+                    ts_iso,
+                    ts_iso,
+                    f"Brute-force / API flood detected and blocked from IP {client_ip}",
+                ),
+            )
+            conn.commit()
+            conn.close()
+        except Exception:
+            pass
+
+        return JSONResponse(
+            status_code=429,
+            content={
+                "status": "error",
+                "message": "Rate limit exceeded. IP temporarily blocked for 30 seconds.",
+            },
+        )
+
+    return await call_next(request)
