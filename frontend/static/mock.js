@@ -1,68 +1,123 @@
-// Flag pentru lucrul offline fără backend
-const USE_MOCK = true;
+const USE_MOCK = false;
+const API_BASE_URL = "http://10.151.40.141:5000";
 
 const MOCK_DB = {
-  health: { status: "ok", mode: "mock", checked_at: new Date().toISOString() },
+  health: {
+    agent_status: "ONLINE",
+    protection_status: "VERIFIED",
+    checked_at: new Date().toISOString()
+  },
   incidents: [
     {
-      id: "INC-101",
-      title: "Acces neautorizat pe honeyfile salaries_2026.xlsx",
+      incident_id: 1,
+      agent_id: "AGENT-001",
+      risk_score: 70,
       severity: "high",
-      source_type: "real", // "real" sau "test"
       status: "open",
-      timestamp: "2026-12-05T11:30:00Z",
-      src_ip: "10.0.14.23",
-      host: "WORKSTATION-FIN-04",
-      details: "Proces necunoscut a deschis fișierul momeală din folderul partajat Finance."
+      first_seen: "2026-12-05T12:30:00Z",
+      last_seen: "2026-12-05T12:30:10Z",
+      event_count: 4,
+      summary: "Possible unauthorized document access",
+      events: [
+        {
+          event_id: "evt-001",
+          document_id: "HS-001",
+          agent_id: "AGENT-001",
+          event_type: "FILE_READ",
+          source: "inotify",
+          timestamp: "2026-12-05T12:30:00Z",
+          process_name: "python3",
+          username: "devuser",
+          is_test: false,
+          test_id: null
+        }
+      ]
+    }
+  ],
+  events: [
+    {
+      event_id: "evt-001",
+      document_id: "HS-001",
+      agent_id: "AGENT-001",
+      event_type: "FILE_READ",
+      source: "inotify",
+      timestamp: "2026-12-05T12:30:00Z",
+      process_name: "python3",
+      username: "devuser",
+      is_test: false,
+      test_id: null
     },
     {
-      id: "INC-102",
-      title: "Verificare periodică senzor de recepție",
-      severity: "low",
-      source_type: "test",
-      status: "resolved",
-      timestamp: "2026-12-05T11:15:00Z",
-      src_ip: "127.0.0.1",
-      host: "HONEYSHARE-SENSOR-01",
-      details: "Eveniment generat automat prin Health Test."
+      event_id: "evt-test-001",
+      document_id: "HS-TEST",
+      agent_id: "AGENT-001",
+      event_type: "FILE_READ",
+      source: "inotify",
+      timestamp: "2026-12-05T12:25:00Z",
+      process_name: "honeyhealth",
+      username: "agent",
+      is_test: true,
+      test_id: "test-uuid-1"
     }
-  ]
+  ],
+  tests: {}
 };
 
 async function mockApi(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
+  const cleanPath = path.split("?")[0];
 
-  if (path === "/api/health" && method === "GET") {
+  if (cleanPath === "/api/ping" && method === "GET") {
+    return { status: "ok" };
+  }
+
+  if (cleanPath === "/api/health" && method === "GET") {
     return { ...MOCK_DB.health, checked_at: new Date().toISOString() };
   }
 
-  if (path === "/api/health/test" && method === "POST") {
-    const testIncident = {
-      id: "INC-" + Math.floor(200 + Math.random() * 800),
-      title: "Health Test Triggered",
-      severity: "low",
-      source_type: "test",
-      status: "open",
+  if (cleanPath === "/api/health/test" && method === "POST") {
+    const body = options.body ? JSON.parse(options.body) : {};
+    const testId = "test-" + Math.floor(1000 + Math.random() * 9000);
+    const agentId = body.agent_id || "AGENT-001";
+    MOCK_DB.tests[testId] = { test_id: testId, agent_id: agentId, status: "pending" };
+    MOCK_DB.events.unshift({
+      event_id: "evt-" + testId,
+      document_id: "HS-TEST",
+      agent_id: agentId,
+      event_type: "FILE_OPENED",
+      source: "inotify",
       timestamp: new Date().toISOString(),
-      src_ip: "127.0.0.1",
-      host: "LOCAL-DEMO",
-      details: "Incident de test generat din butonul Run Health Test."
-    };
-    MOCK_DB.incidents.unshift(testIncident);
-    return { ok: true, incident: testIncident };
+      process_name: "honeyhealth-selftest",
+      username: "agent",
+      is_test: true,
+      test_id: testId
+    });
+    return { test_id: testId, status: "pending" };
   }
 
-  if (path === "/api/incidents" && method === "GET") {
-    return [...MOCK_DB.incidents];
+  if (cleanPath === "/api/incidents" && method === "GET") {
+    return MOCK_DB.incidents.map(({ events, ...inc }) => inc);
   }
 
-  const resolveMatch = path.match(/^\/api\/incidents\/([^/]+)\/resolve$/);
+  const detailMatch = cleanPath.match(/^\/api\/incidents\/([^/]+)$/);
+  if (detailMatch && method === "GET") {
+    const id = detailMatch[1];
+    const inc = MOCK_DB.incidents.find((x) => String(x.incident_id) === String(id));
+    if (!inc) throw new Error("HTTP 404");
+    return { ...inc };
+  }
+
+  const resolveMatch = cleanPath.match(/^\/api\/incidents\/([^/]+)\/resolve$/);
   if (resolveMatch && method === "POST") {
     const id = resolveMatch[1];
-    const item = MOCK_DB.incidents.find((x) => x.id === id);
-    if (!item) throw new Error("Incident inexistent");
-    item.status = "resolved";
-    return { ...item };
+    const inc = MOCK_DB.incidents.find((x) => String(x.incident_id) === String(id));
+    if (!inc) throw new Error("HTTP 404");
+    inc.status = "resolved";
+    return { ...inc };
+  }
+
+  if (cleanPath === "/api/events" && method === "GET") {
+    return [...MOCK_DB.events];
   }
 
   throw new Error(`Endpoint mock nedefinit: ${method} ${path}`);
