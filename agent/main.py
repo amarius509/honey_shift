@@ -9,7 +9,7 @@ import os
 import threading
 import time
 
-from agent import client, monitor
+from agent import client, integrity, monitor, selftest
 from agent.generator import REGISTRY, create_honeyfiles, load_registry
 
 HEARTBEAT_SECONDS = 5
@@ -32,12 +32,15 @@ def main():
     if not os.path.exists(REGISTRY):
         create_honeyfiles()
     tracked = len(load_registry())
+    selftest.ensure_file()
 
     if args.dry_run:
         emit = lambda ev: print(json.dumps(ev), flush=True)
     else:
         emit = client.send_event
         threading.Thread(target=heartbeat_loop, args=(tracked,), daemon=True).start()
+        threading.Thread(target=integrity.loop, daemon=True).start()
+        threading.Thread(target=selftest.loop, daemon=True).start()
     monitor.run(emit)
 
 
