@@ -550,7 +550,10 @@ def get_health_status():
 
     # Regula din contract: An online agent does not automatically mean that protection is verified
     test_passed = last_test is not None and last_test["status"] == "passed"
-    if agent_status == "ONLINE" and monitor_running and test_passed and not any_missing and not any_failed_integrity:
+    # VERIFIED doar daca exista documente-capcana si fiecare a fost verificat de agent
+    all_reported = bool(docs) and all(d["integrity_status"] != "UNVERIFIED" for d in doc_statuses)
+    if (agent_status == "ONLINE" and monitor_running and test_passed and all_reported
+            and not any_missing and not any_failed_integrity):
         protection_status = "VERIFIED"
     elif agent_status == "ONLINE" and (any_missing or any_failed_integrity or not monitor_running):
         protection_status = "DEGRADED"
