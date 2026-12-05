@@ -1,4 +1,4 @@
-const USE_MOCK = false;
+const USE_MOCK = true;
 const API_BASE_URL = "http://10.151.40.141:5000";
 
 const MOCK_DB = {

@@ -1,35 +1,54 @@
 const POLL_INTERVAL_MS = 2000;
+const HEALTH_FEEDBACK_MS = 3000;
+
 let pollTimer = null;
 let currentIncidents = [];
 let selectedIncidentId = null;
 let selectedIncidentDetail = null;
+let healthFeedbackUntil = 0;
+let lastHealthLabel = "";
 
 function getApiUrl(path) {
-  const base = typeof API_BASE_URL !== "undefined" ? API_BASE_URL.replace(/\/+$/, "") : "";
+  const base =
+    typeof API_BASE_URL !== "undefined" ? API_BASE_URL.replace(/\/+$/, "") : "";
   if (window.location.origin === base) {
     return path;
   }
   return `${base}${path}`;
 }
 
-function setBackendAvailable(isAvailable) {
+function renderConnectionStatus(isAvailable) {
   const alertEl = document.getElementById("backend-alert");
   const statusEl = document.getElementById("status");
 
-  if (isAvailable) {
-    alertEl?.classList.add("d-none");
-    if (statusEl) {
-      const isMock = typeof USE_MOCK !== "undefined" && USE_MOCK;
-      statusEl.textContent = isMock ? "Connected (MOCK)" : "Connected";
-      statusEl.className = isMock ? "badge text-bg-warning" : "badge text-bg-success";
-    }
-  } else {
+  if (!isAvailable) {
+    healthFeedbackUntil = 0;
     alertEl?.classList.remove("d-none");
     if (statusEl) {
       statusEl.textContent = "Backend indisponibil";
       statusEl.className = "badge text-bg-danger";
     }
+    return;
   }
+
+  alertEl?.classList.add("d-none");
+  if (!statusEl) return;
+
+  if (Date.now() < healthFeedbackUntil && lastHealthLabel) {
+    statusEl.textContent = lastHealthLabel;
+    statusEl.className = "badge text-bg-info text-dark";
+    return;
+  }
+
+  const isMock = typeof USE_MOCK !== "undefined" && USE_MOCK;
+  statusEl.textContent = isMock ? "Connected (MOCK)" : "Connected";
+  statusEl.className = isMock
+    ? "badge text-bg-warning"
+    : "badge text-bg-success";
+}
+
+function setBackendAvailable(isAvailable) {
+  renderConnectionStatus(isAvailable);
 }
 
 async function api(path, options = {}) {
@@ -39,8 +58,11 @@ async function api(path, options = {}) {
       data = await mockApi(path, options);
     } else {
       const response = await fetch(getApiUrl(path), {
-        headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-        ...options
+        headers: {
+          "Content-Type": "application/json",
+          ...(options.headers || {}),
+        },
+        ...options,
       });
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
@@ -69,14 +91,16 @@ function renderSeverityBadge(severity) {
   const map = {
     high: "badge text-bg-danger",
     medium: "badge text-bg-warning text-dark",
-    low: "badge text-bg-info text-dark"
+    low: "badge text-bg-info text-dark",
   };
   return `<span class="${map[sev] || "badge text-bg-secondary"}">${escapeHtml(sev.toUpperCase())}</span>`;
 }
 
 function renderStatusBadge(status) {
   const isResolved = status === "resolved";
-  const cls = isResolved ? "badge text-bg-success" : "badge text-bg-warning text-dark";
+  const cls = isResolved
+    ? "badge text-bg-success"
+    : "badge text-bg-warning text-dark";
   return `<span class="${cls}">${escapeHtml(status || "open")}</span>`;
 }
 
@@ -106,8 +130,10 @@ function renderTimeline(incidents) {
   listEl.innerHTML = currentIncidents
     .map((inc) => {
       const id = inc.incident_id;
-      const activeClass = String(id) === String(selectedIncidentId) ? "active" : "";
-      const subtleClass = String(id) === String(selectedIncidentId) ? "text-light" : "text-muted";
+      const activeClass =
+        String(id) === String(selectedIncidentId) ? "active" : "";
+      const subtleClass =
+        String(id) === String(selectedIncidentId) ? "text-light" : "text-muted";
       return `
         <button
           type="button"
@@ -148,7 +174,9 @@ async function loadIncidentDetail(id) {
     selectedIncidentDetail = detail;
     renderIncidentDetails(detail);
   } catch (_) {
-    const fallback = currentIncidents.find((x) => String(x.incident_id) === String(id)) || null;
+    const fallback =
+      currentIncidents.find((x) => String(x.incident_id) === String(id)) ||
+      null;
     renderIncidentDetails(fallback);
   }
 }
@@ -161,7 +189,8 @@ function renderIncidentDetails(incident) {
 
   if (!incident) {
     detailsEl.className = "card-body text-muted";
-    detailsEl.textContent = "Selectează un incident din timeline pentru a vedea detaliile.";
+    detailsEl.textContent =
+      "Selectează un incident din timeline pentru a vedea detaliile.";
     resolveBtn.disabled = true;
     return;
   }
@@ -172,14 +201,16 @@ function renderIncidentDetails(incident) {
       ? `<ul class="list-group list-group-flush mt-2 border rounded">
           ${events
             .map(
-              (ev) => `<li class="list-group-item small d-flex justify-content-between align-items-center">
+              (
+                ev,
+              ) => `<li class="list-group-item small d-flex justify-content-between align-items-center">
                 <div>
                   ${renderEventSourceBadge(Boolean(ev.is_test))}
                   <strong class="ms-1">${escapeHtml(ev.event_type || "EVENT")}</strong>
                   <span class="text-muted">(${escapeHtml(ev.document_id || "-")} · ${escapeHtml(ev.source || "-")})</span>
                 </div>
                 <span class="text-muted">${escapeHtml(ev.timestamp || "")}</span>
-              </li>`
+              </li>`,
             )
             .join("")}
         </ul>`
@@ -225,9 +256,12 @@ async function handleResolveClick() {
   if (resolveBtn) resolveBtn.disabled = true;
 
   try {
-    await api(`/api/incidents/${encodeURIComponent(selectedIncidentId)}/resolve`, {
-      method: "POST"
-    });
+    await api(
+      `/api/incidents/${encodeURIComponent(selectedIncidentId)}/resolve`,
+      {
+        method: "POST",
+      },
+    );
     await pollTick();
     await loadIncidentDetail(selectedIncidentId);
   } catch (err) {
@@ -237,24 +271,27 @@ async function handleResolveClick() {
 }
 
 async function handleHealthTestClick() {
-  const statusEl = document.getElementById("status");
+  const btn = document.getElementById("btn-health-test");
+  if (btn) btn.disabled = true;
+
   try {
     const res = await api("/api/health/test", {
       method: "POST",
-      body: JSON.stringify({ agent_id: "AGENT-001" })
+      body: JSON.stringify({ agent_id: "AGENT-001" }),
     });
-    if (statusEl) {
-      const stateText = res?.status ? `Self-test: ${res.status}` : "Health Test OK";
-      const isMock = typeof USE_MOCK !== "undefined" && USE_MOCK;
-      statusEl.textContent = `${stateText}${isMock ? " (MOCK)" : ""}`;
-      statusEl.className = "badge text-bg-info text-dark";
-    }
+    const isMock = typeof USE_MOCK !== "undefined" && USE_MOCK;
+    const stateText = res?.status
+      ? `Self-test: ${res.status}`
+      : "Health Test OK";
+    lastHealthLabel = `${stateText}${isMock ? " (MOCK)" : ""}`;
+    healthFeedbackUntil = Date.now() + HEALTH_FEEDBACK_MS;
+    renderConnectionStatus(true);
     await pollTick();
-  } catch (err) {
-    if (statusEl) {
-      statusEl.textContent = "Health Test failed";
-      statusEl.className = "badge text-bg-danger";
-    }
+  } catch (_) {
+    healthFeedbackUntil = 0;
+    renderConnectionStatus(false);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -277,7 +314,11 @@ function startPolling() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById("btn-resolve")?.addEventListener("click", handleResolveClick);
-  document.getElementById("btn-health-test")?.addEventListener("click", handleHealthTestClick);
+  document
+    .getElementById("btn-resolve")
+    ?.addEventListener("click", handleResolveClick);
+  document
+    .getElementById("btn-health-test")
+    ?.addEventListener("click", handleHealthTestClick);
   startPolling();
 });
