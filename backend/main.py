@@ -371,7 +371,11 @@ def submit_event(payload: SecurityEventRequest, request: Request):
     conn = get_db()
     res = process_security_event(conn, payload.model_dump())
     conn.close()
-    # Declanșare automată analiză și răspuns SOAR pentru fiecare eveniment primit de la agent
+    # Evenimentele de test HoneyHealth si duplicatele NU declanseaza SOAR
+    # (contract: evenimentele de test nu creeaza incidente).
+    if payload.is_test or res.get("status") == "duplicate_ignored":
+        return res
+    # Declanșare automată analiză și răspuns SOAR pentru fiecare eveniment real primit de la agent
     soar_report = execute_soar_response(
         document_id=getattr(payload, "document_id", "UNKNOWN"),
         event_type=getattr(payload, "event_type", "FILE_READ"),
@@ -380,6 +384,7 @@ def submit_event(payload: SecurityEventRequest, request: Request):
         username=getattr(payload, "username", "unknown"),
         process_name=getattr(payload, "process_name", "unknown"),
         timestamp=getattr(payload, "timestamp", None),
+        existing_incident_id=res.get("incident_id"),
     )
     return res
 
@@ -674,7 +679,7 @@ def get_dashboard_stats():
 REQUEST_HISTORY = defaultdict(list)
 BANNED_IPS = {}
 
-RATE_LIMIT_MAX_REQUESTS = 60   # Maxim 60 cereri per minut (suficient pentru polling la 2s)
+RATE_LIMIT_MAX_REQUESTS = 300  # Maxim 300 cereri per minut per IP (dashboard + agent + health pe aceeasi masina)
 RATE_LIMIT_WINDOW_SEC = 60     # Fereastra de timp (60 secunde)
 BAN_DURATION_SEC = 30          # Cât timp rămâne blocat IP-ul atacatorului (30 secunde)
 
@@ -684,7 +689,11 @@ async def anti_bruteforce_middleware(request: Request, call_next):
     client_ip = request.client.host if request.client else "unknown"
     now = time.time()
 
-    
+    # Traficul local (dashboard + agent pe aceeasi masina) nu este limitat:
+    # altfel polling-ul legitim blocheaza chiar si agentul si creeaza incidente false.
+    if client_ip in ("127.0.0.1", "::1"):
+        return await call_next(request)
+
     if client_ip in BANNED_IPS:
         if now < BANNED_IPS[client_ip]:
             retry_after = int(BANNED_IPS[client_ip] - now) + 1
@@ -766,6 +775,7 @@ def execute_soar_response(
     username: str = "unknown",
     process_name: str = "unknown",
     timestamp: Optional[str] = None,
+    existing_incident_id: Optional[int] = None,
 ) -> dict:
     score = 0
     factors = []
@@ -843,10 +853,14 @@ def execute_soar_response(
         if actor_key in WATCHLIST and now < WATCHLIST[actor_key]["expires_at"]:
             incident_id = WATCHLIST[actor_key]["incident_id"]
             conn.execute(
-                "UPDATE incidents SET last_seen = ?, event_count = event_count + 1, risk_score = ? WHERE id = ?",
+                "UPDATE incidents SET last_seen = ?, event_count = event_count + 1, risk_score = ? WHERE incident_id = ?",
                 (ts_iso, score, incident_id),
             )
             actions_taken.append(f"Updated active investigation incident #{incident_id}")
+        elif existing_incident_id:
+            incident_id = existing_incident_id
+            WATCHLIST[actor_key] = {"expires_at": now + 600, "hits": 1, "incident_id": incident_id}
+            actions_taken.append(f"Linked to existing incident #{incident_id}; added to 10-min Watchlist")
         else:
             cur = conn.execute(
                 """
@@ -910,7 +924,28 @@ def execute_soar_response(
         })
         actions_taken.append(f"QUEUED: Dispatched QUARANTINE_AND_WIPE command for agent {agent_id}")
 
-        # 4. Creare incident critic
+        # 4. Incident: daca evenimentul are deja incident (contract), il actualizam, nu cream un al doilea
+        if existing_incident_id:
+            incident_id = existing_incident_id
+            conn.execute(
+                "UPDATE incidents SET risk_score = MAX(risk_score, ?) WHERE incident_id = ?",
+                (score, incident_id),
+            )
+            actions_taken.append(f"Updated existing incident #{incident_id} (no duplicate created)")
+            if actor_key in WATCHLIST:
+                del WATCHLIST[actor_key]
+            conn.commit()
+            conn.close()
+            return {
+                "risk_score": score,
+                "threat_level": threat_level,
+                "response_mode": response_mode,
+                "analysis": analysis_summary,
+                "factors": factors,
+                "actions_taken": actions_taken,
+                "incident_id": incident_id,
+                "evaluated_at": ts_iso,
+            }
         cur = conn.execute(
             """
             INSERT INTO incidents (agent_id, risk_score, severity, status, first_seen, last_seen, event_count, summary)
