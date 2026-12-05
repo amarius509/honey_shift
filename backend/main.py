@@ -1,6 +1,8 @@
 import os
 import uuid
 import sqlite3
+import time
+from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -359,7 +361,7 @@ def process_security_event(conn: sqlite3.Connection, ev: dict):
 
 
 @app.post("/api/events", status_code=201)
-def submit_event(payload: SecurityEventRequest):
+def submit_event(payload: SecurityEventRequest, request: Request):
     if payload.event_type not in ALLOWED_EVENT_TYPES:
         raise HTTPException(
             status_code=400,
@@ -369,6 +371,21 @@ def submit_event(payload: SecurityEventRequest):
     conn = get_db()
     res = process_security_event(conn, payload.model_dump())
     conn.close()
+    # Evenimentele de test HoneyHealth si duplicatele NU declanseaza SOAR
+    # (contract: evenimentele de test nu creeaza incidente).
+    if payload.is_test or res.get("status") == "duplicate_ignored":
+        return res
+    # Declanșare automată analiză și răspuns SOAR pentru fiecare eveniment real primit de la agent
+    soar_report = execute_soar_response(
+        document_id=getattr(payload, "document_id", "UNKNOWN"),
+        event_type=getattr(payload, "event_type", "FILE_READ"),
+        agent_id=getattr(payload, "agent_id", "AGENT-001"),
+        source_ip=getattr(payload, "source_ip", None) or (request.client.host if request.client else "unknown"),
+        username=getattr(payload, "username", "unknown"),
+        process_name=getattr(payload, "process_name", "unknown"),
+        timestamp=getattr(payload, "timestamp", None),
+        existing_incident_id=res.get("incident_id"),
+    )
     return res
 
 
@@ -533,7 +550,10 @@ def get_health_status():
 
     # Regula din contract: An online agent does not automatically mean that protection is verified
     test_passed = last_test is not None and last_test["status"] == "passed"
-    if agent_status == "ONLINE" and monitor_running and test_passed and not any_missing and not any_failed_integrity:
+    # VERIFIED doar daca exista documente-capcana si fiecare a fost verificat de agent
+    all_reported = bool(docs) and all(d["integrity_status"] != "UNVERIFIED" for d in doc_statuses)
+    if (agent_status == "ONLINE" and monitor_running and test_passed and all_reported
+            and not any_missing and not any_failed_integrity):
         protection_status = "VERIFIED"
     elif agent_status == "ONLINE" and (any_missing or any_failed_integrity or not monitor_running):
         protection_status = "DEGRADED"
@@ -591,9 +611,6 @@ def get_pending_tests(agent_id: str = Query(...)):
     return valid_pending
 
 
-# ==========================================
-# 12, 13 & 14. INCIDENTS
-# ==========================================
 @app.get("/api/incidents")
 def list_incidents():
     conn = get_db()
@@ -642,9 +659,7 @@ def resolve_incident(incident_id: int):
     return updated
 
 
-# ==========================================
-# 15. DASHBOARD STATS
-# ==========================================
+
 @app.get("/api/stats")
 def get_dashboard_stats():
     conn = get_db()
@@ -664,3 +679,332 @@ def get_dashboard_stats():
         "online_agents": online_agents,
         "total_agents": len(agents),
     }
+REQUEST_HISTORY = defaultdict(list)
+BANNED_IPS = {}
+
+RATE_LIMIT_MAX_REQUESTS = 300  # Maxim 300 cereri per minut per IP (dashboard + agent + health pe aceeasi masina)
+RATE_LIMIT_WINDOW_SEC = 60     # Fereastra de timp (60 secunde)
+BAN_DURATION_SEC = 30          # Cât timp rămâne blocat IP-ul atacatorului (30 secunde)
+
+
+@app.middleware("http")
+async def anti_bruteforce_middleware(request: Request, call_next):
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.time()
+
+    # Traficul local (dashboard + agent pe aceeasi masina) nu este limitat:
+    # altfel polling-ul legitim blocheaza chiar si agentul si creeaza incidente false.
+    if client_ip in ("127.0.0.1", "::1"):
+        return await call_next(request)
+
+    if client_ip in BANNED_IPS:
+        if now < BANNED_IPS[client_ip]:
+            retry_after = int(BANNED_IPS[client_ip] - now) + 1
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "status": "error",
+                    "message": f"Too many requests (Brute Force protection). Try again in {retry_after}s.",
+                },
+            )
+        else:
+            del BANNED_IPS[client_ip]
+
+  
+    REQUEST_HISTORY[client_ip] = [
+        ts for ts in REQUEST_HISTORY[client_ip] if now - ts < RATE_LIMIT_WINDOW_SEC
+    ]
+    REQUEST_HISTORY[client_ip].append(now)
+
+    
+    if len(REQUEST_HISTORY[client_ip]) > RATE_LIMIT_MAX_REQUESTS:
+        BANNED_IPS[client_ip] = now + BAN_DURATION_SEC
+        REQUEST_HISTORY[client_ip].clear()
+
+        
+        try:
+            conn = get_db()
+            ts_iso = utc_now_iso()
+            conn.execute(
+                """
+                INSERT INTO incidents (agent_id, risk_score, severity, status, first_seen, last_seen, event_count, summary)
+                VALUES (?, 85, 'high', 'open', ?, ?, 1, ?)
+                """,
+                (
+                    "BACKEND-GUARD",
+                    ts_iso,
+                    ts_iso,
+                    f"Brute-force / API flood detected and blocked from IP {client_ip}",
+                ),
+            )
+            conn.commit()
+            conn.close()
+        except Exception:
+            pass
+
+        return JSONResponse(
+            status_code=429,
+            content={
+                "status": "error",
+                "message": "Rate limit exceeded. IP temporarily blocked for 30 seconds.",
+            },
+        )
+
+    return await call_next(request)
+# ==========================================
+# SOAR RESPONSE ENGINE (LOW / MEDIUM / HIGH & CRITICAL)
+# ==========================================
+import os
+
+WATCHLIST = {}
+AGENT_COMMANDS = defaultdict(list)
+
+
+class AccessAnalysisRequest(BaseModel):
+    document_id: str
+    event_type: str
+    agent_id: Optional[str] = "AGENT-001"
+    source_ip: Optional[str] = "unknown"
+    username: Optional[str] = "unknown"
+    process_name: Optional[str] = "unknown"
+    timestamp: Optional[str] = None
+
+
+def execute_soar_response(
+    document_id: str,
+    event_type: str,
+    agent_id: str = "AGENT-001",
+    source_ip: str = "unknown",
+    username: str = "unknown",
+    process_name: str = "unknown",
+    timestamp: Optional[str] = None,
+    existing_incident_id: Optional[int] = None,
+) -> dict:
+    score = 0
+    factors = []
+    now = time.time()
+    ts_iso = utc_now_iso()
+
+    ev = (event_type or "").upper()
+    proc = (process_name or "").lower()
+    user = (username or "").lower()
+    actor_key = (source_ip, user)
+
+    # 1. Evaluare acțiune (0 - 55p)
+    action_weights = {
+        "FILE_READ": (35, "Citire document-capcană (posibilă recunoaștere)"),
+        "API_ACCESS": (20, "Accesare directă prin endpoint API"),
+        "FILE_MODIFY": (45, "Tentativă de alterare/modificare a fișierului"),
+        "FILE_COPY": (50, "Copiere fișier detectată (risc ridicat de exfiltrare)"),
+        "FILE_DELETE": (55, "Ștergere fișier detectată (posibilă acoperire a urmelor)"),
+    }
+    pts, desc = action_weights.get(ev, (20, f"Acțiune neobișnuită detectată ({ev})"))
+    score += pts
+    factors.append(f"+{pts}p: {desc}")
+
+    # 2. Evaluare proces (0 - 25p)
+    exfil_tools = ["curl", "wget", "scp", "sftp", "nc", "netcat", "powershell", "python", "tar", "zip"]
+    if any(tool in proc for tool in exfil_tools):
+        score += 25
+        factors.append(f"+25p: Proces asociat cu automatizare sau exfiltrare ('{process_name}')")
+    elif proc not in ("unknown", "", "explorer.exe", "finder"):
+        score += 10
+        factors.append(f"+10p: Proces non-standard ('{process_name}')")
+
+    # 3. Evaluare utilizator (0 - 15p)
+    if user in ("root", "admin", "administrator", "system"):
+        score += 15
+        factors.append(f"+15p: Acces cu privilegii ridicate (user: '{username}')")
+
+    # 4. Evaluare oră (0 - 15p)
+    try:
+        dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00")) if timestamp else datetime.now(timezone.utc)
+    except Exception:
+        dt = datetime.now(timezone.utc)
+
+    if dt.hour < 7 or dt.hour >= 20:
+        score += 15
+        factors.append(f"+15p: Accesare în afara orelor de program (ora {dt.hour:02d}:{dt.minute:02d})")
+    elif dt.weekday() >= 5:
+        score += 10
+        factors.append("+10p: Accesare în weekend")
+
+    # 5. Verificare Watchlist (Escaladare la recidivă în 10 min)
+    if actor_key in WATCHLIST and now < WATCHLIST[actor_key]["expires_at"]:
+        WATCHLIST[actor_key]["hits"] += 1
+        score += 30
+        factors.append("+30p: Recidivă detectată (actorul era deja sub investigație în Watchlist)")
+
+    score = min(score, 100)
+    conn = get_db()
+    actions_taken = []
+    incident_id = None
+
+    if score < 35:
+        # NIVEL LOW -> Passive Logging
+        threat_level = "low"
+        response_mode = "OBSERVE_ONLY"
+        analysis_summary = "Pericol SCĂZUT: Accesare izolatǎ fără indicatori suplimentari. Lăsat în pace (doar logare pasivă)."
+        actions_taken.append("Logged passively without triggering alert or containment")
+
+    elif score < 60:
+        # NIVEL MEDIUM -> Investigare & Watchlist
+        threat_level = "medium"
+        response_mode = "INVESTIGATE_WATCHLIST"
+        analysis_summary = "Pericol MEDIU: Accesare suspectă plasată sub investigație activă și adăugată în Watchlist."
+
+        if actor_key in WATCHLIST and now < WATCHLIST[actor_key]["expires_at"]:
+            incident_id = WATCHLIST[actor_key]["incident_id"]
+            conn.execute(
+                "UPDATE incidents SET last_seen = ?, event_count = event_count + 1, risk_score = ? WHERE incident_id = ?",
+                (ts_iso, score, incident_id),
+            )
+            actions_taken.append(f"Updated active investigation incident #{incident_id}")
+        elif existing_incident_id:
+            incident_id = existing_incident_id
+            WATCHLIST[actor_key] = {"expires_at": now + 600, "hits": 1, "incident_id": incident_id}
+            actions_taken.append(f"Linked to existing incident #{incident_id}; added to 10-min Watchlist")
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO incidents (agent_id, risk_score, severity, status, first_seen, last_seen, event_count, summary)
+                VALUES (?, ?, 'medium', 'open', ?, ?, 1, ?)
+                """,
+                (
+                    agent_id,
+                    score,
+                    ts_iso,
+                    ts_iso,
+                    f"[INVESTIGATING] Suspicious access on {document_id} by {username} ({source_ip})",
+                ),
+            )
+            incident_id = cur.lastrowid
+            WATCHLIST[actor_key] = {"expires_at": now + 600, "hits": 1, "incident_id": incident_id}
+            actions_taken.append(f"Created investigation incident #{incident_id}")
+            actions_taken.append(f"Added ({source_ip}, {username}) to 10-min Watchlist")
+
+    else:
+        # NIVEL HIGH & CRITICAL -> Izolare & Neutralizare
+        threat_level = "critical" if score >= 80 else "high"
+        response_mode = "CONTAIN_AND_NEUTRALIZE"
+        analysis_summary = (
+            f"Pericol {threat_level.upper()}: Amenințare confirmată! "
+            "Sursa a fost izolată, iar documentul-capcană a fost neutralizat."
+        )
+
+        # 1. Izolare IP
+        if source_ip not in ("unknown", "127.0.0.1", "localhost"):
+            BANNED_IPS[source_ip] = now + 300
+            actions_taken.append(f"ISOLATED: Blocked source IP {source_ip} for 300s across all API routes")
+        else:
+            actions_taken.append(f"ISOLATED: Flagged session/user '{username}' (local IP exempted)")
+
+        # 2. Neutralizare document în DB + pe disk (protejat împotriva diferențelor de coloane)
+        try:
+            doc_row = conn.execute("SELECT * FROM documents WHERE document_id = ?", (document_id,)).fetchone()
+            conn.execute("UPDATE documents SET status = 'compromised' WHERE document_id = ?", (document_id,))
+            actions_taken.append(f"NEUTRALIZED: Document {document_id} status set to 'compromised'")
+
+            if doc_row:
+                doc_dict = dict(doc_row)
+                raw_path = doc_dict.get("path") or doc_dict.get("file_path")
+                if raw_path:
+                    for fp in [raw_path, os.path.join("..", raw_path)]:
+                        if os.path.exists(fp):
+                            with open(fp, "w", encoding="utf-8") as f:
+                                f.write(f"[NEUTRALIZED BY HONEYSHARE SOAR AT {ts_iso}] - ACCESS REVOKED\n")
+                            actions_taken.append(f"WIPED & POISONED: Replaced local decoy file '{fp}'")
+                            break
+        except Exception as e:
+            actions_taken.append(f"DB/File notice: {str(e)}")
+
+        # 3. Coadă comenzi agent
+        AGENT_COMMANDS[agent_id].append({
+            "command": "QUARANTINE_AND_WIPE",
+            "document_id": document_id,
+            "target_process": process_name,
+            "issued_at": ts_iso,
+        })
+        actions_taken.append(f"QUEUED: Dispatched QUARANTINE_AND_WIPE command for agent {agent_id}")
+
+        # 4. Incident: daca evenimentul are deja incident (contract), il actualizam, nu cream un al doilea
+        if existing_incident_id:
+            incident_id = existing_incident_id
+            conn.execute(
+                "UPDATE incidents SET risk_score = MAX(risk_score, ?) WHERE incident_id = ?",
+                (score, incident_id),
+            )
+            actions_taken.append(f"Updated existing incident #{incident_id} (no duplicate created)")
+            if actor_key in WATCHLIST:
+                del WATCHLIST[actor_key]
+            conn.commit()
+            conn.close()
+            return {
+                "risk_score": score,
+                "threat_level": threat_level,
+                "response_mode": response_mode,
+                "analysis": analysis_summary,
+                "factors": factors,
+                "actions_taken": actions_taken,
+                "incident_id": incident_id,
+                "evaluated_at": ts_iso,
+            }
+        cur = conn.execute(
+            """
+            INSERT INTO incidents (agent_id, risk_score, severity, status, first_seen, last_seen, event_count, summary)
+            VALUES (?, ?, ?, 'open', ?, ?, 1, ?)
+            """,
+            (
+                agent_id,
+                score,
+                threat_level,
+                ts_iso,
+                ts_iso,
+                f"[CONTAINED] {threat_level.upper()} threat on {document_id} via {ev} ({process_name}) - Auto-neutralized",
+            ),
+        )
+        incident_id = cur.lastrowid
+
+        if actor_key in WATCHLIST:
+            del WATCHLIST[actor_key]
+
+    conn.commit()
+    conn.close()
+
+    return {
+        "risk_score": score,
+        "threat_level": threat_level,
+        "response_mode": response_mode,
+        "analysis": analysis_summary,
+        "factors": factors,
+        "actions_taken": actions_taken,
+        "incident_id": incident_id,
+        "evaluated_at": ts_iso,
+    }
+
+
+@app.post("/api/risk/analyze")
+def evaluate_access_report(payload: AccessAnalysisRequest):
+    report = execute_soar_response(
+        document_id=payload.document_id,
+        event_type=payload.event_type,
+        agent_id=payload.agent_id,
+        source_ip=payload.source_ip,
+        username=payload.username,
+        process_name=payload.process_name,
+        timestamp=payload.timestamp,
+    )
+    return {
+        "document_id": payload.document_id,
+        "event_type": payload.event_type,
+        "source_ip": payload.source_ip,
+        **report,
+    }
+
+
+@app.get("/api/agents/{agent_id}/commands")
+def fetch_agent_commands(agent_id: str):
+    cmds = list(AGENT_COMMANDS.get(agent_id, []))
+    AGENT_COMMANDS[agent_id].clear()
+    return {"agent_id": agent_id, "commands": cmds}
+    trigger_wp_canary_beacon(document_id=document_id, request=request, source="canary_tracking_link")

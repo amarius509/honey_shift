@@ -1,3 +1,8 @@
 Flask
 requests
 python-dotenv
+fastapi
+uvicorn
+pydantic
+python-docx
+reportlab
