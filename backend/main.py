@@ -1,0 +1,666 @@
+import os
+import uuid
+import sqlite3
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, Request, Query
+from fastapi.responses import JSONResponse, Response, FileResponse
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+from generators import (
+    generate_canary_csv,
+    generate_canary_docx,
+    generate_canary_pdf,
+)
+
+app = FastAPI(title="HoneyShare Backend API", version="1.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Căi relative față de folderul proiectului honeyshare/
+BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+DB_PATH = os.path.join(BASE_DIR, "data", "honeyshare.db")
+HONEYFILES_DIR = os.path.join(BASE_DIR, "data", "honeyfiles")
+
+ALLOWED_EVENT_TYPES = {
+    "FILE_OPENED",
+    "FILE_READ",
+    "FILE_MODIFIED",
+    "FILE_DELETED",
+    "FILE_MOVED",
+}
+
+TRANSPARENT_GIF = (
+    b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff"
+    b"\x00\x00\x00!\xf9\x04\x01\x00\x00\x00\x00,\x00"
+    b"\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+)
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def get_db():
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    conn = get_db()
+    cur = conn.cursor()
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS documents (
+            document_id TEXT PRIMARY KEY,
+            filename TEXT NOT NULL,
+            department TEXT NOT NULL,
+            path TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS events (
+            event_id TEXT PRIMARY KEY,
+            document_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            source TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            process_name TEXT,
+            username TEXT,
+            is_test INTEGER DEFAULT 0,
+            test_id TEXT,
+            incident_id INTEGER
+        )
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS agents (
+            agent_id TEXT PRIMARY KEY,
+            hostname TEXT NOT NULL,
+            monitor_running INTEGER NOT NULL,
+            tracked_files INTEGER NOT NULL,
+            last_heartbeat TEXT NOT NULL
+        )
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS health_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent_id TEXT NOT NULL,
+            document_id TEXT NOT NULL,
+            file_exists INTEGER NOT NULL,
+            integrity_ok INTEGER NOT NULL,
+            timestamp TEXT NOT NULL
+        )
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS health_tests (
+            test_id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            completed_at TEXT
+        )
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS incidents (
+            incident_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent_id TEXT NOT NULL,
+            risk_score INTEGER NOT NULL,
+            severity TEXT NOT NULL,
+            status TEXT NOT NULL,
+            first_seen TEXT NOT NULL,
+            last_seen TEXT NOT NULL,
+            event_count INTEGER NOT NULL,
+            summary TEXT NOT NULL
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+init_db()
+
+
+# --- Formatare erori conform Sectiunea 12 din API_CONTRACT ---
+@app.exception_handler(HTTPException)
+async def custom_http_exception_handler(request: Request, exc: HTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"status": "error", "message": str(exc.detail)},
+    )
+
+
+# --- Pydantic Models ---
+class DocumentCreateRequest(BaseModel):
+    name: str
+    department: str
+    file_type: str = "csv"
+    agent_id: Optional[str] = "AGENT-001"
+
+
+class SecurityEventRequest(BaseModel):
+    event_id: str
+    document_id: str
+    agent_id: str
+    event_type: str
+    source: str
+    timestamp: str
+    process_name: Optional[str] = None
+    username: Optional[str] = None
+    is_test: bool = False
+    test_id: Optional[str] = None
+
+
+class HeartbeatRequest(BaseModel):
+    agent_id: str
+    hostname: str
+    monitor_running: bool
+    tracked_files: int
+    timestamp: str
+
+
+class HealthReportRequest(BaseModel):
+    agent_id: str
+    document_id: str
+    file_exists: bool
+    integrity_ok: bool
+    timestamp: str
+
+
+class HealthTestRequest(BaseModel):
+    agent_id: str
+
+
+# ==========================================
+# 1. PING
+# ==========================================
+@app.get("/api/ping")
+def ping():
+    return {"status": "online", "message": "HoneyShare API is running"}
+
+
+# ==========================================
+# 2 & 3. DOCUMENTS (HONEYFILES)
+# ==========================================
+@app.post("/api/documents", status_code=201)
+def create_document(payload: DocumentCreateRequest):
+    ext = payload.file_type.lower().lstrip(".")
+    if ext not in {"csv", "docx", "pdf"}:
+        raise HTTPException(status_code=400, detail="Unsupported file_type. Use csv, docx, or pdf.")
+
+    safe_base = "".join(c for c in payload.name if c.isalnum() or c in ("_", "-")).strip()
+    if not safe_base:
+        raise HTTPException(status_code=400, detail="Invalid document name.")
+
+    conn = get_db()
+    count = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] + 1
+    doc_id = f"HS-{count:03d}"
+
+    filename = f"{safe_base}.{ext}"
+    rel_path = f"data/honeyfiles/{filename}"
+    abs_path = os.path.join(HONEYFILES_DIR, filename)
+
+    # Dacă există deja un fișier cu același nume, adăugăm sufixul doc_id
+    if os.path.exists(abs_path):
+        filename = f"{safe_base}_{doc_id}.{ext}"
+        rel_path = f"data/honeyfiles/{filename}"
+        abs_path = os.path.join(HONEYFILES_DIR, filename)
+
+    tracking_url = f"http://127.0.0.1:5000/track/{doc_id}"
+
+    if ext == "csv":
+        sha256 = generate_canary_csv(abs_path, doc_id, payload.department)
+    elif ext == "docx":
+        sha256 = generate_canary_docx(abs_path, doc_id, payload.department, tracking_url)
+    else:
+        sha256 = generate_canary_pdf(abs_path, doc_id, payload.department, tracking_url)
+
+    created_at = utc_now_iso()
+    agent_id = payload.agent_id or "AGENT-001"
+
+    conn.execute(
+        """
+        INSERT INTO documents (document_id, filename, department, path, sha256, agent_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (doc_id, filename, payload.department, rel_path, sha256, agent_id, created_at),
+    )
+    conn.commit()
+    conn.close()
+
+    return {
+        "document_id": doc_id,
+        "filename": filename,
+        "department": payload.department,
+        "path": rel_path,
+        "sha256": sha256,
+        "agent_id": agent_id,
+        "created_at": created_at,
+    }
+
+
+@app.get("/api/documents")
+def list_documents():
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM documents ORDER BY created_at DESC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+# ==========================================
+# 4 & 5. SECURITY EVENTS + INCIDENT CORRELATION
+# ==========================================
+def process_security_event(conn: sqlite3.Connection, ev: dict):
+    # Deduplicare: repeated event IDs must not create duplicate events
+    existing = conn.execute("SELECT event_id FROM events WHERE event_id = ?", (ev["event_id"],)).fetchone()
+    if existing:
+        return {"status": "duplicate_ignored", "event_id": ev["event_id"]}
+
+    incident_id = None
+
+    # Dacă este eveniment de test HoneyHealth -> NU creează incident, dar confirmă testul!
+    if ev["is_test"]:
+        if ev.get("test_id"):
+            test_row = conn.execute(
+                "SELECT * FROM health_tests WHERE test_id = ?", (ev["test_id"],)
+            ).fetchone()
+            if test_row and test_row["status"] == "pending":
+                elapsed = (datetime.now(timezone.utc) - parse_iso(test_row["created_at"])).total_seconds()
+                new_status = "passed" if elapsed <= 30 else "failed"
+                conn.execute(
+                    "UPDATE health_tests SET status = ?, completed_at = ? WHERE test_id = ?",
+                    (new_status, utc_now_iso(), ev["test_id"]),
+                )
+    else:
+        # Eveniment real -> Corelează într-un incident deschis pe același agent_id sau creează unul nou
+        open_inc = conn.execute(
+            "SELECT * FROM incidents WHERE agent_id = ? AND status = 'open' ORDER BY incident_id DESC LIMIT 1",
+            (ev["agent_id"],),
+        ).fetchone()
+
+        if open_inc:
+            incident_id = open_inc["incident_id"]
+            new_count = open_inc["event_count"] + 1
+            new_score = min(100, open_inc["risk_score"] + 15)
+            severity = "high" if new_score >= 70 else ("medium" if new_score >= 40 else "low")
+            conn.execute(
+                """
+                UPDATE incidents
+                SET last_seen = ?, event_count = ?, risk_score = ?, severity = ?
+                WHERE incident_id = ?
+                """,
+                (ev["timestamp"], new_count, new_score, severity, incident_id),
+            )
+        else:
+            base_score = 70 if ev["event_type"] in {"FILE_READ", "FILE_MODIFIED", "FILE_DELETED"} else 50
+            severity = "high" if base_score >= 70 else "medium"
+            cur = conn.execute(
+                """
+                INSERT INTO incidents (agent_id, risk_score, severity, status, first_seen, last_seen, event_count, summary)
+                VALUES (?, ?, ?, 'open', ?, ?, 1, ?)
+                """,
+                (
+                    ev["agent_id"],
+                    base_score,
+                    severity,
+                    ev["timestamp"],
+                    ev["timestamp"],
+                    f"Unauthorized {ev['event_type']} detected on {ev['document_id']}",
+                ),
+            )
+            incident_id = cur.lastrowid
+
+    conn.execute(
+        """
+        INSERT INTO events (
+            event_id, document_id, agent_id, event_type, source, timestamp,
+            process_name, username, is_test, test_id, incident_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            ev["event_id"],
+            ev["document_id"],
+            ev["agent_id"],
+            ev["event_type"],
+            ev["source"],
+            ev["timestamp"],
+            ev.get("process_name"),
+            ev.get("username"),
+            1 if ev["is_test"] else 0,
+            ev.get("test_id"),
+            incident_id,
+        ),
+    )
+    conn.commit()
+    return {"status": "recorded", "event_id": ev["event_id"], "incident_id": incident_id}
+
+
+@app.post("/api/events", status_code=201)
+def submit_event(payload: SecurityEventRequest):
+    if payload.event_type not in ALLOWED_EVENT_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid event_type. Allowed: {sorted(ALLOWED_EVENT_TYPES)}",
+        )
+
+    conn = get_db()
+    res = process_security_event(conn, payload.model_dump())
+    conn.close()
+    return res
+
+
+@app.get("/api/events")
+def list_events():
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM events ORDER BY timestamp DESC").fetchall()
+    conn.close()
+    result = []
+    for r in rows:
+        item = dict(r)
+        item["is_test"] = bool(item["is_test"])
+        result.append(item)
+    return result
+
+
+# ==========================================
+# BONUS: CANARY BEACON TRACKING PIXEL (DOCX/PDF)
+# ==========================================
+@app.get("/track/{document_id}")
+def track_canary_beacon(document_id: str, request: Request):
+    conn = get_db()
+    doc = conn.execute("SELECT * FROM documents WHERE document_id = ?", (document_id,)).fetchone()
+    agent_id = doc["agent_id"] if doc else "AGENT-001"
+    client_ip = request.client.host if request.client else None
+
+    ev = {
+        "event_id": f"beacon-{uuid.uuid4()}",
+        "document_id": document_id,
+        "agent_id": agent_id,
+        "event_type": "FILE_OPENED",
+        "source": "canary_beacon",
+        "timestamp": utc_now_iso(),
+        "process_name": request.headers.get("user-agent"),
+        "username": client_ip,
+        "is_test": False,
+        "test_id": None,
+    }
+    process_security_event(conn, ev)
+    conn.close()
+    return Response(content=TRANSPARENT_GIF, media_type="image/gif")
+
+
+# ==========================================
+# 6 & 7. AGENTS HEARTBEAT & LIST
+# ==========================================
+def compute_agent_status(last_heartbeat_iso: str) -> str:
+    try:
+        diff = (datetime.now(timezone.utc) - parse_iso(last_heartbeat_iso)).total_seconds()
+        return "ONLINE" if diff <= 20 else "OFFLINE"
+    except Exception:
+        return "OFFLINE"
+
+
+@app.post("/api/agents/heartbeat")
+def agent_heartbeat(payload: HeartbeatRequest):
+    conn = get_db()
+    conn.execute(
+        """
+        INSERT INTO agents (agent_id, hostname, monitor_running, tracked_files, last_heartbeat)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(agent_id) DO UPDATE SET
+            hostname = excluded.hostname,
+            monitor_running = excluded.monitor_running,
+            tracked_files = excluded.tracked_files,
+            last_heartbeat = excluded.last_heartbeat
+        """,
+        (
+            payload.agent_id,
+            payload.hostname,
+            1 if payload.monitor_running else 0,
+            payload.tracked_files,
+            payload.timestamp,
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return {"status": "ok", "agent_id": payload.agent_id}
+
+
+@app.get("/api/agents")
+def list_agents():
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM agents").fetchall()
+    conn.close()
+    agents = []
+    for r in rows:
+        item = dict(r)
+        item["monitor_running"] = bool(item["monitor_running"])
+        item["status"] = compute_agent_status(item["last_heartbeat"])
+        agents.append(item)
+    return agents
+
+
+# ==========================================
+# 8, 9, 10 & 11. HONEYHEALTH
+# ==========================================
+@app.post("/api/health/report", status_code=201)
+def submit_health_report(payload: HealthReportRequest):
+    conn = get_db()
+    conn.execute(
+        """
+        INSERT INTO health_reports (agent_id, document_id, file_exists, integrity_ok, timestamp)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            payload.agent_id,
+            payload.document_id,
+            1 if payload.file_exists else 0,
+            1 if payload.integrity_ok else 0,
+            payload.timestamp,
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return {"status": "recorded"}
+
+
+@app.get("/api/health")
+def get_health_status():
+    conn = get_db()
+    agents = conn.execute("SELECT * FROM agents").fetchall()
+    docs = conn.execute("SELECT * FROM documents").fetchall()
+    last_test = conn.execute("SELECT * FROM health_tests ORDER BY created_at DESC LIMIT 1").fetchone()
+
+    agent_status = "OFFLINE"
+    monitor_running = False
+    if agents:
+        for a in agents:
+            if compute_agent_status(a["last_heartbeat"]) == "ONLINE":
+                agent_status = "ONLINE"
+                monitor_running = bool(a["monitor_running"])
+                break
+
+    doc_statuses = []
+    any_missing = False
+    any_failed_integrity = False
+
+    for d in docs:
+        rep = conn.execute(
+            "SELECT * FROM health_reports WHERE document_id = ? ORDER BY id DESC LIMIT 1",
+            (d["document_id"],),
+        ).fetchone()
+
+        if not rep:
+            avail = "UNKNOWN"
+            integ = "UNVERIFIED"
+        else:
+            avail = "PRESENT" if rep["file_exists"] else "MISSING"
+            integ = "PASSED" if rep["integrity_ok"] else "FAILED"
+            if not rep["file_exists"]:
+                any_missing = True
+            if not rep["integrity_ok"]:
+                any_failed_integrity = True
+
+        doc_statuses.append({
+            "document_id": d["document_id"],
+            "filename": d["filename"],
+            "availability": avail,
+            "integrity_status": integ,
+        })
+
+    # Regula din contract: An online agent does not automatically mean that protection is verified
+    test_passed = last_test is not None and last_test["status"] == "passed"
+    if agent_status == "ONLINE" and monitor_running and test_passed and not any_missing and not any_failed_integrity:
+        protection_status = "VERIFIED"
+    elif agent_status == "ONLINE" and (any_missing or any_failed_integrity or not monitor_running):
+        protection_status = "DEGRADED"
+    else:
+        protection_status = "UNVERIFIED"
+
+    conn.close()
+    return {
+        "protection_status": protection_status,
+        "agent_status": agent_status,
+        "last_test_status": last_test["status"] if last_test else "unverified",
+        "documents": doc_statuses,
+    }
+
+
+@app.post("/api/health/test", status_code=201)
+def start_health_test(payload: HealthTestRequest):
+    test_id = str(uuid.uuid4())
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO health_tests (test_id, agent_id, status, created_at) VALUES (?, ?, 'pending', ?)",
+        (test_id, payload.agent_id, utc_now_iso()),
+    )
+    conn.commit()
+    conn.close()
+    return {"test_id": test_id, "status": "pending"}
+
+
+@app.get("/api/health/test/pending")
+def get_pending_tests(agent_id: str = Query(...)):
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM health_tests WHERE agent_id = ? AND status = 'pending'",
+        (agent_id,),
+    ).fetchall()
+
+    now = datetime.now(timezone.utc)
+    valid_pending = []
+    for r in rows:
+        elapsed = (now - parse_iso(r["created_at"])).total_seconds()
+        if elapsed > 30:
+            conn.execute(
+                "UPDATE health_tests SET status = 'failed', completed_at = ? WHERE test_id = ?",
+                (utc_now_iso(), r["test_id"]),
+            )
+        else:
+            valid_pending.append({
+                "test_id": r["test_id"],
+                "agent_id": r["agent_id"],
+                "status": "pending",
+                "created_at": r["created_at"],
+            })
+    conn.commit()
+    conn.close()
+    return valid_pending
+
+
+# ==========================================
+# 12, 13 & 14. INCIDENTS
+# ==========================================
+@app.get("/api/incidents")
+def list_incidents():
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM incidents ORDER BY incident_id DESC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.get("/api/incidents/{incident_id}")
+def get_incident_details(incident_id: int):
+    conn = get_db()
+    inc = conn.execute("SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)).fetchone()
+    if not inc:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    ev_rows = conn.execute(
+        "SELECT * FROM events WHERE incident_id = ? ORDER BY timestamp ASC",
+        (incident_id,),
+    ).fetchall()
+    conn.close()
+
+    events = []
+    for e in ev_rows:
+        item = dict(e)
+        item["is_test"] = bool(item["is_test"])
+        events.append(item)
+
+    result = dict(inc)
+    result["events"] = events
+    return result
+
+
+@app.post("/api/incidents/{incident_id}/resolve")
+def resolve_incident(incident_id: int):
+    conn = get_db()
+    inc = conn.execute("SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)).fetchone()
+    if not inc:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    conn.execute("UPDATE incidents SET status = 'resolved' WHERE incident_id = ?", (incident_id,))
+    conn.commit()
+    updated = dict(conn.execute("SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)).fetchone())
+    conn.close()
+    return updated
+
+
+# ==========================================
+# 15. DASHBOARD STATS
+# ==========================================
+@app.get("/api/stats")
+def get_dashboard_stats():
+    conn = get_db()
+    total_docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+    total_events = conn.execute("SELECT COUNT(*) FROM events WHERE is_test = 0").fetchone()[0]
+    open_incidents = conn.execute("SELECT COUNT(*) FROM incidents WHERE status = 'open'").fetchone()[0]
+    resolved_incidents = conn.execute("SELECT COUNT(*) FROM incidents WHERE status = 'resolved'").fetchone()[0]
+    agents = conn.execute("SELECT * FROM agents").fetchall()
+    online_agents = sum(1 for a in agents if compute_agent_status(a["last_heartbeat"]) == "ONLINE")
+    conn.close()
+
+    return {
+        "total_documents": total_docs,
+        "total_events": total_events,
+        "open_incidents": open_incidents,
+        "resolved_incidents": resolved_incidents,
+        "online_agents": online_agents,
+        "total_agents": len(agents),
+    }
