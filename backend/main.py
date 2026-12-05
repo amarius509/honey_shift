@@ -361,7 +361,7 @@ def process_security_event(conn: sqlite3.Connection, ev: dict):
 
 
 @app.post("/api/events", status_code=201)
-def submit_event(payload: SecurityEventRequest):
+def submit_event(payload: SecurityEventRequest, request: Request):
     if payload.event_type not in ALLOWED_EVENT_TYPES:
         raise HTTPException(
             status_code=400,
