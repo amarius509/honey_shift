@@ -250,6 +250,7 @@ function renderIncidentDetails(incident) {
       <dt class="col-sm-3">First / Last Seen</dt>
       <dd class="col-sm-9">${escapeHtml(incident.first_seen || "-")} → ${escapeHtml(incident.last_seen || "-")}</dd>
     </dl>
+    ${renderRecommendation(incident)}
     ${renderRiskFactors(incident)}
     <div class="p-3 bg-light border rounded">
       <div class="fw-semibold mb-1">Evenimente asociate</div>
@@ -259,6 +260,41 @@ function renderIncidentDetails(incident) {
 
   resolveBtn.disabled = incident.status === "resolved";
   setExportEnabled(true);
+}
+
+// ---------- Recomandare de răspuns: incident.recommendation (API_CONTRACT secțiunea 11.3) ----------
+// Sistemul doar recomandă; nu există niciun buton care execută acțiunea.
+function renderRecommendation(incident) {
+  const rec = incident.recommendation;
+  if (!rec || !rec.action) {
+    return `<div class="p-3 mb-3 border rounded text-muted small">Recomandarea de răspuns nu este disponibilă (backend fără recommendation).</div>`;
+  }
+  const tone = {
+    ISOLATE_HOST: "danger",
+    BLOCK_ACCOUNT: "warning",
+    MONITOR: "info",
+    NONE: "success",
+  }[rec.action] || "secondary";
+  const reasons = (Array.isArray(rec.reasons) ? rec.reasons : [])
+    .map((r) => `<li>${escapeHtml(r)}</li>`)
+    .join("");
+  const steps = (Array.isArray(rec.steps) ? rec.steps : [])
+    .map((x) => `<li>${escapeHtml(x)}</li>`)
+    .join("");
+  return `
+    <div class="p-3 mb-3 border border-${tone} border-2 rounded text-start">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+        <div class="fw-semibold">Recomandare de răspuns:
+          <span class="badge text-bg-${tone}${tone === "warning" || tone === "info" ? " text-dark" : ""} fs-6">${escapeHtml(rec.label || rec.action)}</span>
+        </div>
+        <span class="small text-muted">prioritate ${escapeHtml(rec.priority || "-")}</span>
+      </div>
+      <div class="small fw-semibold">De ce</div>
+      <ul class="small mb-2 ps-3">${reasons}</ul>
+      <div class="small fw-semibold">Pași sugerați</div>
+      <ol class="small mb-2 ps-3">${steps}</ol>
+      <div class="small text-muted fst-italic">${escapeHtml(rec.note || "Doar o recomandare: decizia aparține unui om.")}</div>
+    </div>`;
 }
 
 // ---------- De ce acest scor: incident.risk_factors (API_CONTRACT secțiunea 11.1) ----------
@@ -487,6 +523,9 @@ function buildMockReport(incident) {
     `- Stare: ${incident.status}`,
     `- Severitate: ${incident.severity}`,
     `- Scor de risc: ${incident.risk_score}`,
+    "",
+    "## Recomandare de răspuns",
+    incident.recommendation ? `- ${incident.recommendation.label} (prioritate ${incident.recommendation.priority})` : "- indisponibilă",
     "",
     "## De ce acest scor",
     ...factors.map((f) => `- ${f.points >= 0 ? "+" : ""}${f.points} ${f.description}`),
