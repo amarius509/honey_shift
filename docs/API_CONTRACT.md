@@ -403,3 +403,51 @@ This score is about a user across incidents; it does not replace `risk_score` of
 
 Agent note (HoneyFusion): when auditd is available, events carry `process_name`, `username` and
 `source: "inotify+auditd"`. Without auditd these stay null and `source` stays "inotify".
+
+## 16. Source IP (extension, backward compatible)
+
+Optional, additive field `source_ip` (string or `null`): the IP address the access came from.
+No existing field changes meaning and no field is removed; clients that ignore it keep working,
+and an agent that does not send it is still accepted (stored as `null`).
+
+Where it appears:
+- `POST /api/events` request (optional) and every event object returned by `GET /api/events`,
+  `GET /api/incidents/{id}` (`events[]`) and `GET /api/users/{username}/history` (`events[]`).
+- `source_ips` (array of strings, possibly empty, sorted) on every incident object returned by
+  `GET /api/incidents` and `GET /api/incidents/{id}`: distinct IPs of its real (non-test) events,
+  plus the blocked IP for incidents opened by the anti-flood guard (`agent_id: "BACKEND-GUARD"`).
+- `source_ips` (array) in `GET /api/users/{username}/history`.
+- The exported incident report (`/api/incidents/{id}/report`, md and pdf) has an "IP sursa" row and column.
+
+Who fills it:
+1. Agent (HoneyFusion) - when the access comes from a remote session (SSH). auditd records the client
+   address when sshd opens the session (`USER_LOGIN` / `USER_START`, fields `ses` and `addr`); the same `ses`
+   appears in the audit record of the touched file, so the agent maps session -> IP. It is NOT guessed
+   from processes. Local access, access without auditd, or an unknown session -> `null`.
+2. Backend - canary beacon `GET /track/{document_id}`: the IP of the client that requested the pixel
+   (`source: "canary_beacon"`). For beacons `username` still contains the same IP (existing convention).
+3. Backend - anti-flood guard: the blocked IP is stored on the `BACKEND-GUARD` incident.
+
+Validation: the backend accepts only valid IPv4/IPv6 addresses. Anything else (host names, free text,
+empty string) is stored as `null` and the event is still accepted (HTTP 201), so an agent never loses
+an event because of this field. The value is shown as text only (escaped in the dashboard and reports).
+
+`null` means "not known": for events whose `source` includes `auditd` the dashboard shows "local" (a
+session without a remote address), otherwise "necunoscut" (no auditd). `source_ip` of the agent's own
+HTTP request is never used for blocking: SOAR still receives `source_ip = "unknown"` for agent events.
+
+Example event (SSH session from 192.168.1.50):
+
+{
+    "event_id": "unique-uuid",
+    "document_id": "HS-001",
+    "agent_id": "AGENT-001",
+    "event_type": "FILE_OPENED",
+    "source": "inotify+auditd",
+    "timestamp": "2026-12-06T10:00:00Z",
+    "process_name": "cat",
+    "username": "kali",
+    "is_test": false,
+    "test_id": null,
+    "source_ip": "192.168.1.50"
+}

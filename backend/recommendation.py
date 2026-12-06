@@ -85,6 +85,9 @@ def recommend(incident: dict, events: list, prior_incidents: dict) -> dict:
         reasons.append(f"Utilizatori identificați (auditd): {', '.join(accounts)}.")
     if external:
         reasons.append(f"Acces dinspre surse externe (IP): {', '.join(external)}.")
+    remote_ips = sorted({e["source_ip"] for e in real if e.get("source_ip")})
+    if remote_ips:
+        reasons.append(f"Conexiune remote (SSH) de la IP: {', '.join(remote_ips)}. Verifică dacă adresa aparține rețelei tale.")
     if not users:
         reasons.append("Utilizatorul este necunoscut (agentul rulează fără auditd): nu se poate recomanda blocarea unui cont.")
     for u in repeat:

@@ -152,7 +152,7 @@ function renderTimeline(incidents) {
             </div>
           </div>
           <div class="small ${subtleClass} mt-1">
-            #${escapeHtml(id)} · ${escapeHtml(inc.agent_id || "-")} · Risk: ${escapeHtml(inc.risk_score ?? "-")} · ${escapeHtml(inc.last_seen || inc.first_seen || "")}
+            #${escapeHtml(id)} · ${escapeHtml(inc.agent_id || "-")} · Risk: ${escapeHtml(inc.risk_score ?? "-")}${Array.isArray(inc.source_ips) && inc.source_ips.length ? ` · IP: ${escapeHtml(inc.source_ips.join(", "))}` : ""} · ${escapeHtml(inc.last_seen || inc.first_seen || "")}
           </div>
         </button>
       `;
@@ -247,6 +247,9 @@ function renderIncidentDetails(incident) {
       <dt class="col-sm-3">Utilizatori</dt>
       <dd class="col-sm-9">${renderUserButtons(events)}</dd>
 
+      <dt class="col-sm-3">IP sursă</dt>
+      <dd class="col-sm-9">${renderIncidentIps(incident)}</dd>
+
       <dt class="col-sm-3">First / Last Seen</dt>
       <dd class="col-sm-9">${escapeHtml(incident.first_seen || "-")} → ${escapeHtml(incident.last_seen || "-")}</dd>
     </dl>
@@ -327,10 +330,27 @@ function renderRiskFactors(incident) {
     </div>`;
 }
 
+// ---------- IP sursă (opțional): sesiune SSH (auditd), pixel canary sau IP blocat de BACKEND-GUARD ----------
+// Fără IP: dacă sursa include auditd, accesul a fost local; altfel nu putem ști.
+function renderSourceIp(ev) {
+  if (ev.source_ip) {
+    return `<code title="Adresa de unde s-a conectat / a cerut documentul">${escapeHtml(ev.source_ip)}</code>`;
+  }
+  const local = String(ev.source || "").includes("auditd");
+  return `<span class="text-muted fst-italic" title="${local ? "Acces dintr-o sesiune locală (fără IP remote)" : "IP necunoscut: agentul rulează fără auditd"}">${local ? "local" : "necunoscut"}</span>`;
+}
+
+function renderIncidentIps(incident) {
+  const ips = Array.isArray(incident.source_ips) ? incident.source_ips : [];
+  return ips.length
+    ? ips.map((ip) => `<code class="me-1">${escapeHtml(ip)}</code>`).join("")
+    : `<span class="text-muted fst-italic">local / necunoscut</span>`;
+}
+
 // ---------- Utilizator + proces (completate de agent prin auditd) ----------
 function renderEventActor(ev) {
   if (!ev.username && !ev.process_name) {
-    return `<span class="text-muted fst-italic">utilizator necunoscut (fără auditd)</span>`;
+    return `<span class="text-muted fst-italic">utilizator necunoscut (fără auditd)</span> · IP sursă ${renderSourceIp(ev)}`;
   }
   const user = ev.username
     ? `<button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-username="${escapeHtml(ev.username)}" title="Vezi istoricul utilizatorului">👤 ${escapeHtml(ev.username)}</button>`
@@ -338,7 +358,7 @@ function renderEventActor(ev) {
   const proc = ev.process_name
     ? ` · proces <code>${escapeHtml(ev.process_name)}</code>`
     : "";
-  return `${user}${proc}`;
+  return `${user}${proc} · IP sursă ${renderSourceIp(ev)}`;
 }
 
 function renderUserButtons(events) {
@@ -390,6 +410,8 @@ function renderUserHistory(h) {
       <dd class="col-sm-9">${badges(h.documents || [])}</dd>
       <dt class="col-sm-3">Procese</dt>
       <dd class="col-sm-9">${badges(h.processes || [])}</dd>
+      <dt class="col-sm-3">IP sursă</dt>
+      <dd class="col-sm-9">${(h.source_ips || []).length ? badges(h.source_ips) : `<span class="text-muted fst-italic">local / necunoscut</span>`}</dd>
     </dl>
 
     <div class="fw-semibold mb-1">De ce acest scor</div>
@@ -427,6 +449,7 @@ function renderUserHistory(h) {
               <strong>${escapeHtml(ev.event_type || "EVENT")}</strong>
               <span class="text-muted">(${escapeHtml(ev.document_id || "-")} · ${escapeHtml(ev.source || "-")})</span>
               ${ev.process_name ? ` · <code>${escapeHtml(ev.process_name)}</code>` : ""}
+              · IP sursă ${renderSourceIp(ev)}
             </div>
             <span class="text-muted">${escapeHtml(ev.timestamp || "")}</span>
           </li>`,
@@ -531,7 +554,7 @@ function buildMockReport(incident) {
     ...factors.map((f) => `- ${f.points >= 0 ? "+" : ""}${f.points} ${f.description}`),
     "",
     "## Cronologie",
-    ...events.map((e) => `- ${e.timestamp} ${e.event_type} ${e.document_id} (${e.username || "-"} / ${e.process_name || "-"})`),
+    ...events.map((e) => `- ${e.timestamp} ${e.event_type} ${e.document_id} (${e.username || "-"} / ${e.process_name || "-"} / IP ${e.source_ip || "local sau necunoscut"})`),
     "",
   ].join("\n");
 }

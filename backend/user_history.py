@@ -96,6 +96,7 @@ def create_router(get_db) -> APIRouter:
             "last_seen": max(timestamps),
             "documents": sorted({e["document_id"] for e in events}),
             "processes": sorted({e["process_name"] for e in events if e["process_name"]}),
+            "source_ips": sorted({e["source_ip"] for e in events if e.get("source_ip")}),
             "cumulative_score": score,
             "severity": severity_for(score),
             "score_breakdown": breakdown,

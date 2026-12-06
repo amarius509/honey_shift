@@ -54,12 +54,14 @@ class Handler(FileSystemEventHandler):
         # HoneyFusion: inotify știe CE s-a întâmplat, auditd (dacă e activ) știe CINE.
         # Fără o înregistrare audit potrivită, câmpurile rămân null (nu inventăm nimic).
         who = None if is_test else auditd.lookup(path)
+        # IP sursă: doar dacă accesul vine dintr-o sesiune remote (ex. SSH). Local sau necunoscut -> null.
+        source_ip = auditd.remote_ip(who) if who else None
         self.emit({
             "event_id": str(uuid.uuid4()), "document_id": doc_id, "agent_id": AGENT_ID,
             "event_type": event_type, "source": "inotify+auditd" if who else "inotify",
             "timestamp": now_iso(),
             "process_name": who.process if who else None, "username": who.user if who else None,
-            "is_test": is_test, "test_id": test_id,
+            "is_test": is_test, "test_id": test_id, "source_ip": source_ip,
         })
 
     def on_modified(self, e):

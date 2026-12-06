@@ -20,6 +20,7 @@ const MOCK_DB = {
       first_seen: "2026-12-05T12:30:00Z",
       last_seen: "2026-12-05T12:30:10Z",
       event_count: 4,
+      source_ips: ["192.168.1.50"], // MOCK
       summary: "Possible unauthorized document access",
       recommendation: {
         action: "ISOLATE_HOST",
@@ -65,7 +66,8 @@ const MOCK_DB = {
           process_name: "vim",
           username: "devuser",
           is_test: false,
-          test_id: null
+          test_id: null,
+          source_ip: "192.168.1.50" // MOCK: sesiune SSH
         }
       ]
     }
@@ -82,6 +84,7 @@ const MOCK_DB = {
       username: "devuser",
       is_test: false,
       test_id: null,
+      source_ip: "192.168.1.50", // MOCK: sesiune SSH
       incident_id: 1
     },
     {
@@ -216,6 +219,7 @@ async function mockApi(path, options = {}) {
       last_seen: times[times.length - 1],
       documents: docs,
       processes: [...new Set(events.map((e) => e.process_name).filter(Boolean))].sort(),
+      source_ips: [...new Set(events.map((e) => e.source_ip).filter(Boolean))].sort(),
       cumulative_score: score,
       severity: score >= 70 ? "high" : score >= 40 ? "medium" : "low",
       score_breakdown: breakdown,
