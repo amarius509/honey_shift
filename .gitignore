@@ -82,3 +82,6 @@ Thumbs.db
 *.db-wal
 *.db-shm
 *.db-journal
+
+# Pornire dintr-o comanda (honeyshare.sh): PID-uri si loguri
+.run/
