@@ -1,5 +1,8 @@
-const USE_MOCK = true;
-const API_BASE_URL = "http://10.151.40.141:5000";
+// Mock activ DOAR cu ?mock=1 in URL (ex: http://127.0.0.1:5000/?mock=1) - fallback pentru demo fara backend.
+// Implicit dashboard-ul foloseste backend-ul real, de pe acelasi server care il serveste.
+const USE_MOCK = new URLSearchParams(window.location.search).has("mock");
+// Gol = aceeasi origine ca pagina. Pentru frontend servit separat: "http://<ip>:5000"
+const API_BASE_URL = "";
 
 const MOCK_DB = {
   health: {
@@ -11,13 +14,34 @@ const MOCK_DB = {
     {
       incident_id: 1,
       agent_id: "AGENT-001",
-      risk_score: 70,
+      risk_score: 85,
       severity: "high",
       status: "open",
       first_seen: "2026-12-05T12:30:00Z",
       last_seen: "2026-12-05T12:30:10Z",
       event_count: 4,
       summary: "Possible unauthorized document access",
+      recommendation: {
+        action: "ISOLATE_HOST",
+        label: "Izolare stație",
+        priority: "high",
+        reasons: [
+          "Scor de risc 85/100 (70 sau mai mult: ridicat).",
+          "Fișierele au fost modificate, șterse sau mutate (FILE_MODIFIED), nu doar deschise.",
+          "Procese asociate cu transfer sau automatizare: python3.",
+          "Utilizatori identificați (auditd): devuser."
+        ],
+        steps: [
+          "După confirmarea unui om, deconectează stația de la rețea (nu o opri, ca să păstrezi dovezile).",
+          "Exportă raportul incidentului și verifică procesele și conexiunile active pe stație."
+        ],
+        requires_human_decision: true,
+        note: "Recomandare automată bazată pe reguli. Sistemul nu execută nicio acțiune: decizia aparține unui om."
+      },
+      risk_factors: [
+        { code: "EVENT_CORRELATION", description: "Incident nou: FILE_READ pe HS-001 (citire/modificare/ștergere): scor de pornire 70", points: 70, details: [] },
+        { code: "SOAR_ANALYSIS", description: "Analiză SOAR (nivel high, scor SOAR 85): +15 față de scorul anterior", points: 15, details: ["+35p: Citire document-capcană (posibilă recunoaștere)", "+25p: Proces asociat cu automatizare sau exfiltrare ('python3')", "+15p: Accesare în afara orelor de program (ora 22:10)"] }
+      ],
       events: [
         {
           event_id: "evt-001",
@@ -30,11 +54,36 @@ const MOCK_DB = {
           username: "devuser",
           is_test: false,
           test_id: null
+        },
+        {
+          event_id: "evt-002",
+          document_id: "HS-002",
+          agent_id: "AGENT-001",
+          event_type: "FILE_MODIFIED",
+          source: "inotify+auditd",
+          timestamp: "2026-12-05T12:30:10Z",
+          process_name: "vim",
+          username: "devuser",
+          is_test: false,
+          test_id: null
         }
       ]
     }
   ],
   events: [
+    {
+      event_id: "evt-002",
+      document_id: "HS-002",
+      agent_id: "AGENT-001",
+      event_type: "FILE_MODIFIED",
+      source: "inotify+auditd",
+      timestamp: "2026-12-05T12:30:10Z",
+      process_name: "vim",
+      username: "devuser",
+      is_test: false,
+      test_id: null,
+      incident_id: 1
+    },
     {
       event_id: "evt-001",
       document_id: "HS-001",
@@ -45,7 +94,8 @@ const MOCK_DB = {
       process_name: "python3",
       username: "devuser",
       is_test: false,
-      test_id: null
+      test_id: null,
+      incident_id: 1
     },
     {
       event_id: "evt-test-001",
@@ -73,6 +123,17 @@ async function mockApi(path, options = {}) {
 
   if (cleanPath === "/api/health" && method === "GET") {
     return { ...MOCK_DB.health, checked_at: new Date().toISOString() };
+  }
+
+  if (cleanPath === "/api/stats" && method === "GET") {
+    const open = MOCK_DB.incidents.filter((i) => i.status === "open").length;
+    return { total_documents: 0, total_events: MOCK_DB.events.filter((e) => !e.is_test).length,
+      open_incidents: open, resolved_incidents: MOCK_DB.incidents.length - open, online_agents: 1, total_agents: 1 };
+  }
+
+  if (cleanPath === "/api/agents" && method === "GET") {
+    return [{ agent_id: "AGENT-001", hostname: "mock-host", monitor_running: true, tracked_files: 0,
+      last_heartbeat: new Date().toISOString(), status: "ONLINE" }];
   }
 
   if (cleanPath === "/api/health/test" && method === "POST") {
@@ -118,6 +179,49 @@ async function mockApi(path, options = {}) {
 
   if (cleanPath === "/api/events" && method === "GET") {
     return [...MOCK_DB.events];
+  }
+
+  // MOCK pentru GET /api/users/{username}/history (același format ca în API_CONTRACT secțiunea 15)
+  const historyMatch = cleanPath.match(/^\/api\/users\/([^/]+)\/history$/);
+  if (historyMatch && method === "GET") {
+    const username = decodeURIComponent(historyMatch[1]);
+    const events = MOCK_DB.events
+      .filter((e) => e.username === username && !e.is_test)
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    if (events.length === 0) {
+      const err = new Error("HTTP 404");
+      err.httpStatus = 404;
+      throw err;
+    }
+    const points = { FILE_OPENED: 10, FILE_READ: 15, FILE_MODIFIED: 25, FILE_MOVED: 25, FILE_DELETED: 35 };
+    const breakdown = [];
+    Object.keys(points).forEach((type) => {
+      const n = events.filter((e) => e.event_type === type).length;
+      if (n) breakdown.push({ code: type, description: `Acțiune ${type} ×${n}`, points: points[type] });
+    });
+    const docs = [...new Set(events.map((e) => e.document_id))].sort();
+    if (events.length > 1) breakdown.push({ code: "REPEATED_ACTIVITY", description: `Activitate repetată: ${events.length} evenimente în total`, points: Math.min(20, (events.length - 1) * 2) });
+    if (docs.length > 1) breakdown.push({ code: "MULTIPLE_DOCUMENTS", description: `Documente-capcană diferite atinse: ${docs.length}`, points: Math.min(20, (docs.length - 1) * 10) });
+    const incidentIds = [...new Set(events.map((e) => e.incident_id).filter(Boolean))];
+    const incidents = MOCK_DB.incidents.filter((i) => incidentIds.includes(i.incident_id)).map(({ events: _e, ...inc }) => inc);
+    const open = incidents.filter((i) => i.status === "open").length;
+    if (open) breakdown.push({ code: "OPEN_INCIDENTS", description: `Incidente deschise asociate: ${open}`, points: Math.min(20, open * 10) });
+    const score = Math.min(100, breakdown.reduce((sum, b) => sum + b.points, 0));
+    const times = events.map((e) => e.timestamp).sort();
+    return {
+      username,
+      event_count: events.length,
+      incident_count: incidents.length,
+      first_seen: times[0],
+      last_seen: times[times.length - 1],
+      documents: docs,
+      processes: [...new Set(events.map((e) => e.process_name).filter(Boolean))].sort(),
+      cumulative_score: score,
+      severity: score >= 70 ? "high" : score >= 40 ? "medium" : "low",
+      score_breakdown: breakdown,
+      incidents,
+      events,
+    };
   }
 
   throw new Error(`Endpoint mock nedefinit: ${method} ${path}`);

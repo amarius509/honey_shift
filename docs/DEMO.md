@@ -1,7 +1,15 @@
-# HoneyShare — Scenariu Demo (Frontend / M3)
+# HoneyShare — Scenariu demo (≈5 minute)
 
-## 1. Pregătire înainte de demo
-1. Verifică faptul că asset-urile Bootstrap sunt servite local din `frontend/static/` (`bootstrap.min.css`, `bootstrap.bundle.min.js`) — nu necesită acces la internet.
-2. Pentru demo **offline / fără backend**, asigură-te că în `frontend/static/mock.js` flag-ul este setat la:
-   ```js
-   const USE_MOCK = true;
+Pregătire: pornește backend-ul și agentul (vezi `README.md`), deschide <http://127.0.0.1:5000/>, creează 2–3 documente-capcană
+(`POST /api/documents`) și așteaptă ~20 s. Bannerul „HoneyHealth” trebuie să arate agentul ONLINE și documentele cu integritate PASSED.
+Fallback fără backend: <http://127.0.0.1:5000/?mock=1> (date fictive, marcat „Connected (MOCK)”).
+
+1. **Verify** — apasă *Run Health Test*: după câteva secunde „Ultimul self-test” devine PASSED și protecția VERIFIED
+   (necesită agent ONLINE, self-test reușit și toate documentele verificate).
+2. **Detect** — pe mașina agentului: `cat data/honeyfiles/Employee_Salaries.csv`. În ~2 s apare un incident în timeline.
+3. **Understand** — deschide incidentul: evenimente, „De ce acest scor”, utilizator/proces (dacă auditd e activ), istoric utilizator.
+4. **Respond** — citește recomandarea (doar recomandă), exportă raportul `.md`/`.pdf`, apasă *Resolve*.
+5. **Integritate** — `echo x >> data/honeyfiles/Employee_Salaries.csv`: documentul devine FAILED, protecția DEGRADED.
+6. **Offline** — oprește agentul: după 20 s starea devine OFFLINE.
+
+Testează doar pe sisteme autorizate, cu fișiere fictive.

@@ -7,6 +7,7 @@ let selectedIncidentId = null;
 let selectedIncidentDetail = null;
 let healthFeedbackUntil = 0;
 let lastHealthLabel = "";
+let selectedUsername = null;
 
 function getApiUrl(path) {
   const base =
@@ -65,7 +66,9 @@ async function api(path, options = {}) {
         ...options,
       });
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+        const httpError = new Error(`HTTP ${response.status}`);
+        httpError.httpStatus = response.status;
+        throw httpError;
       }
       data = await response.json();
     }
@@ -73,7 +76,8 @@ async function api(path, options = {}) {
     setBackendAvailable(true);
     return data;
   } catch (err) {
-    setBackendAvailable(false);
+    // backend-ul a răspuns (ex. 404) => e disponibil; fără răspuns => bannerul de eroare
+    setBackendAvailable(err.httpStatus !== undefined);
     throw err;
   }
 }
@@ -192,6 +196,7 @@ function renderIncidentDetails(incident) {
     detailsEl.textContent =
       "Selectează un incident din timeline pentru a vedea detaliile.";
     resolveBtn.disabled = true;
+    setExportEnabled(false);
     return;
   }
 
@@ -208,6 +213,7 @@ function renderIncidentDetails(incident) {
                   ${renderEventSourceBadge(Boolean(ev.is_test))}
                   <strong class="ms-1">${escapeHtml(ev.event_type || "EVENT")}</strong>
                   <span class="text-muted">(${escapeHtml(ev.document_id || "-")} · ${escapeHtml(ev.source || "-")})</span>
+                  <div class="mt-1">${renderEventActor(ev)}</div>
                 </div>
                 <span class="text-muted">${escapeHtml(ev.timestamp || "")}</span>
               </li>`,
@@ -238,9 +244,14 @@ function renderIncidentDetails(incident) {
       <dt class="col-sm-3">Events</dt>
       <dd class="col-sm-9">${escapeHtml(incident.event_count ?? events.length)}</dd>
 
+      <dt class="col-sm-3">Utilizatori</dt>
+      <dd class="col-sm-9">${renderUserButtons(events)}</dd>
+
       <dt class="col-sm-3">First / Last Seen</dt>
       <dd class="col-sm-9">${escapeHtml(incident.first_seen || "-")} → ${escapeHtml(incident.last_seen || "-")}</dd>
     </dl>
+    ${renderRecommendation(incident)}
+    ${renderRiskFactors(incident)}
     <div class="p-3 bg-light border rounded">
       <div class="fw-semibold mb-1">Evenimente asociate</div>
       ${eventsHtml}
@@ -248,6 +259,314 @@ function renderIncidentDetails(incident) {
   `;
 
   resolveBtn.disabled = incident.status === "resolved";
+  setExportEnabled(true);
+}
+
+// ---------- Recomandare de răspuns: incident.recommendation (API_CONTRACT secțiunea 11.3) ----------
+// Sistemul doar recomandă; nu există niciun buton care execută acțiunea.
+function renderRecommendation(incident) {
+  const rec = incident.recommendation;
+  if (!rec || !rec.action) {
+    return `<div class="p-3 mb-3 border rounded text-muted small">Recomandarea de răspuns nu este disponibilă (backend fără recommendation).</div>`;
+  }
+  const tone = {
+    ISOLATE_HOST: "danger",
+    BLOCK_ACCOUNT: "warning",
+    MONITOR: "info",
+    NONE: "success",
+  }[rec.action] || "secondary";
+  const reasons = (Array.isArray(rec.reasons) ? rec.reasons : [])
+    .map((r) => `<li>${escapeHtml(r)}</li>`)
+    .join("");
+  const steps = (Array.isArray(rec.steps) ? rec.steps : [])
+    .map((x) => `<li>${escapeHtml(x)}</li>`)
+    .join("");
+  return `
+    <div class="p-3 mb-3 border border-${tone} border-2 rounded text-start">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+        <div class="fw-semibold">Recomandare de răspuns:
+          <span class="badge text-bg-${tone}${tone === "warning" || tone === "info" ? " text-dark" : ""} fs-6">${escapeHtml(rec.label || rec.action)}</span>
+        </div>
+        <span class="small text-muted">prioritate ${escapeHtml(rec.priority || "-")}</span>
+      </div>
+      <div class="small fw-semibold">De ce</div>
+      <ul class="small mb-2 ps-3">${reasons}</ul>
+      <div class="small fw-semibold">Pași sugerați</div>
+      <ol class="small mb-2 ps-3">${steps}</ol>
+      <div class="small text-muted fst-italic">${escapeHtml(rec.note || "Doar o recomandare: decizia aparține unui om.")}</div>
+    </div>`;
+}
+
+// ---------- De ce acest scor: incident.risk_factors (API_CONTRACT secțiunea 11.1) ----------
+function renderRiskFactors(incident) {
+  const factors = Array.isArray(incident.risk_factors) ? incident.risk_factors : null;
+  if (!factors || factors.length === 0) {
+    return `<div class="p-3 mb-3 border rounded text-muted small">Explicația scorului nu este disponibilă (backend fără risk_factors).</div>`;
+  }
+  const total = factors.reduce((sum, f) => sum + (Number(f.points) || 0), 0);
+  const items = factors
+    .map((f) => {
+      const pts = Number(f.points) || 0;
+      const badgeClass = pts < 0 ? "text-bg-success" : "text-bg-dark";
+      const details =
+        Array.isArray(f.details) && f.details.length > 0
+          ? `<ul class="mb-0 mt-1 ps-3 text-muted">${f.details.map((d) => `<li>${escapeHtml(d)}</li>`).join("")}</ul>`
+          : "";
+      return `<li class="list-group-item small d-flex justify-content-between align-items-start gap-2">
+        <div class="text-start">${escapeHtml(f.description || f.code || "")}${details}</div>
+        <span class="badge ${badgeClass} flex-shrink-0">${pts > 0 ? "+" : ""}${escapeHtml(pts)}</span>
+      </li>`;
+    })
+    .join("");
+  return `
+    <div class="p-3 mb-3 bg-light border rounded">
+      <div class="fw-semibold mb-1">De ce acest scor
+        <span class="text-muted fw-normal">(total ${escapeHtml(total)}, risc afișat ${escapeHtml(incident.risk_score ?? "-")})</span>
+      </div>
+      <ul class="list-group mt-2">${items}</ul>
+    </div>`;
+}
+
+// ---------- Utilizator + proces (completate de agent prin auditd) ----------
+function renderEventActor(ev) {
+  if (!ev.username && !ev.process_name) {
+    return `<span class="text-muted fst-italic">utilizator necunoscut (fără auditd)</span>`;
+  }
+  const user = ev.username
+    ? `<button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-username="${escapeHtml(ev.username)}" title="Vezi istoricul utilizatorului">👤 ${escapeHtml(ev.username)}</button>`
+    : `<span class="text-muted">utilizator necunoscut</span>`;
+  const proc = ev.process_name
+    ? ` · proces <code>${escapeHtml(ev.process_name)}</code>`
+    : "";
+  return `${user}${proc}`;
+}
+
+function renderUserButtons(events) {
+  const users = [
+    ...new Set(events.filter((e) => !e.is_test && e.username).map((e) => e.username)),
+  ];
+  if (users.length === 0) {
+    return `<span class="text-muted fst-italic">necunoscut (agentul rulează fără auditd)</span>`;
+  }
+  return users
+    .map(
+      (u) =>
+        `<button type="button" class="btn btn-sm btn-outline-primary me-1" data-username="${escapeHtml(u)}">👤 ${escapeHtml(u)} · istoric</button>`,
+    )
+    .join("");
+}
+
+// ---------- Istoric utilizator: GET /api/users/{username}/history ----------
+function scoreBarClass(severity) {
+  return { high: "bg-danger", medium: "bg-warning", low: "bg-info" }[severity] || "bg-secondary";
+}
+
+function renderUserHistory(h) {
+  const el = document.getElementById("user-history");
+  if (!el) return;
+  const breakdown = Array.isArray(h.score_breakdown) ? h.score_breakdown : [];
+  const incidents = Array.isArray(h.incidents) ? h.incidents : [];
+  const events = Array.isArray(h.events) ? h.events : [];
+  const badges = (items) =>
+    items.length
+      ? items.map((x) => `<span class="badge text-bg-secondary me-1">${escapeHtml(x)}</span>`).join("")
+      : `<span class="text-muted">-</span>`;
+
+  el.className = "card-body";
+  el.innerHTML = `
+    <div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+      <div class="fs-5 fw-semibold">Scor cumulat: ${escapeHtml(h.cumulative_score)}/100</div>
+      ${renderSeverityBadge(h.severity)}
+      <div class="progress flex-grow-1" style="min-width:160px;height:14px" role="progressbar" aria-valuenow="${escapeHtml(h.cumulative_score)}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-bar ${scoreBarClass(h.severity)}" style="width:${Math.max(0, Math.min(100, Number(h.cumulative_score) || 0))}%"></div>
+      </div>
+    </div>
+    <dl class="row mb-3">
+      <dt class="col-sm-3">Evenimente / Incidente</dt>
+      <dd class="col-sm-9">${escapeHtml(h.event_count)} / ${escapeHtml(h.incident_count)}</dd>
+      <dt class="col-sm-3">Prima / ultima activitate</dt>
+      <dd class="col-sm-9">${escapeHtml(h.first_seen || "-")} → ${escapeHtml(h.last_seen || "-")}</dd>
+      <dt class="col-sm-3">Documente atinse</dt>
+      <dd class="col-sm-9">${badges(h.documents || [])}</dd>
+      <dt class="col-sm-3">Procese</dt>
+      <dd class="col-sm-9">${badges(h.processes || [])}</dd>
+    </dl>
+
+    <div class="fw-semibold mb-1">De ce acest scor</div>
+    <ul class="list-group mb-3">
+      ${breakdown
+        .map(
+          (b) => `<li class="list-group-item d-flex justify-content-between small">
+            <span>${escapeHtml(b.description)}</span>
+            <span class="badge text-bg-dark">+${escapeHtml(b.points)}</span>
+          </li>`,
+        )
+        .join("") || `<li class="list-group-item small text-muted">Fără detalii.</li>`}
+    </ul>
+
+    <div class="fw-semibold mb-1">Incidente (${incidents.length})</div>
+    <div class="list-group mb-3">
+      ${incidents
+        .map(
+          (i) => `<button type="button" class="list-group-item list-group-item-action small" data-history-incident="${escapeHtml(i.incident_id)}">
+            <div class="d-flex justify-content-between gap-2">
+              <span>#${escapeHtml(i.incident_id)} · ${escapeHtml(i.summary || "")}</span>
+              <span class="d-flex gap-1 flex-shrink-0">${renderSeverityBadge(i.severity)}${renderStatusBadge(i.status)}</span>
+            </div>
+          </button>`,
+        )
+        .join("") || `<div class="list-group-item small text-muted">Niciun incident.</div>`}
+    </div>
+
+    <div class="fw-semibold mb-1">Evenimente (cele mai noi ${events.length})</div>
+    <ul class="list-group">
+      ${events
+        .map(
+          (ev) => `<li class="list-group-item small d-flex justify-content-between align-items-center">
+            <div>
+              <strong>${escapeHtml(ev.event_type || "EVENT")}</strong>
+              <span class="text-muted">(${escapeHtml(ev.document_id || "-")} · ${escapeHtml(ev.source || "-")})</span>
+              ${ev.process_name ? ` · <code>${escapeHtml(ev.process_name)}</code>` : ""}
+            </div>
+            <span class="text-muted">${escapeHtml(ev.timestamp || "")}</span>
+          </li>`,
+        )
+        .join("") || `<li class="list-group-item small text-muted">Niciun eveniment.</li>`}
+    </ul>
+  `;
+}
+
+async function loadUserHistory(username) {
+  const sectionEl = document.getElementById("user-history-section");
+  const nameEl = document.getElementById("user-history-name");
+  const bodyEl = document.getElementById("user-history");
+  if (!username || !sectionEl || !bodyEl) return;
+  sectionEl.classList.remove("d-none");
+  if (nameEl) nameEl.textContent = username;
+  try {
+    const history = await api(
+      `/api/users/${encodeURIComponent(username)}/history?limit=20`,
+    );
+    if (username !== selectedUsername) return; // utilizatorul s-a schimbat între timp
+    renderUserHistory(history);
+  } catch (err) {
+    if (username !== selectedUsername) return;
+    bodyEl.className = "card-body text-muted";
+    bodyEl.textContent =
+      err.httpStatus === 404
+        ? "Niciun eveniment real găsit pentru acest utilizator."
+        : "Istoricul nu poate fi încărcat acum (backend indisponibil).";
+  }
+}
+
+function selectUser(username) {
+  selectedUsername = username;
+  const bodyEl = document.getElementById("user-history");
+  if (bodyEl) {
+    bodyEl.className = "card-body text-muted";
+    bodyEl.textContent = "Se încarcă...";
+  }
+  loadUserHistory(username);
+  document
+    .getElementById("user-history-section")
+    ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function closeUserHistory() {
+  selectedUsername = null;
+  document.getElementById("user-history-section")?.classList.add("d-none");
+}
+
+function handleDocumentClick(event) {
+  const userBtn = event.target.closest("[data-username]");
+  if (userBtn) {
+    selectUser(userBtn.getAttribute("data-username"));
+    return;
+  }
+  const incBtn = event.target.closest("[data-history-incident]");
+  if (incBtn) {
+    selectedIncidentId = incBtn.getAttribute("data-history-incident");
+    renderTimeline(currentIncidents);
+    loadIncidentDetail(selectedIncidentId);
+    document.getElementById("incident-details")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
+// ---------- Export raport incident: GET /api/incidents/{id}/report?format=md|pdf (API_CONTRACT 11.2) ----------
+function setExportEnabled(enabled) {
+  ["btn-export-md", "btn-export-pdf"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = !enabled;
+  });
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Doar pentru modul MOCK: raport Markdown minimal construit în browser (nu este raportul real din backend).
+function buildMockReport(incident) {
+  const events = Array.isArray(incident.events) ? incident.events : [];
+  const factors = Array.isArray(incident.risk_factors) ? incident.risk_factors : [];
+  return [
+    `# Raport incident #${incident.incident_id} (MOCK)`,
+    "",
+    "> Raport MOCK generat în browser, nu de backend.",
+    "",
+    `- Stare: ${incident.status}`,
+    `- Severitate: ${incident.severity}`,
+    `- Scor de risc: ${incident.risk_score}`,
+    "",
+    "## Recomandare de răspuns",
+    incident.recommendation ? `- ${incident.recommendation.label} (prioritate ${incident.recommendation.priority})` : "- indisponibilă",
+    "",
+    "## De ce acest scor",
+    ...factors.map((f) => `- ${f.points >= 0 ? "+" : ""}${f.points} ${f.description}`),
+    "",
+    "## Cronologie",
+    ...events.map((e) => `- ${e.timestamp} ${e.event_type} ${e.document_id} (${e.username || "-"} / ${e.process_name || "-"})`),
+    "",
+  ].join("\n");
+}
+
+async function handleExportClick(format) {
+  if (!selectedIncidentId) return;
+  const id = selectedIncidentId;
+  const isMock = typeof USE_MOCK !== "undefined" && USE_MOCK;
+  try {
+    if (isMock) {
+      if (format !== "md") {
+        alert("În modul MOCK este disponibil doar exportul .md. PDF-ul vine din backend-ul real.");
+        return;
+      }
+      downloadBlob(
+        new Blob([buildMockReport(selectedIncidentDetail || {})], { type: "text/markdown" }),
+        `honeyshare-incident-${id}-MOCK.md`,
+      );
+      return;
+    }
+    const response = await fetch(
+      getApiUrl(`/api/incidents/${encodeURIComponent(id)}/report?format=${format}`),
+    );
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    setBackendAvailable(true);
+    downloadBlob(await response.blob(), `honeyshare-incident-${id}.${format}`);
+  } catch (err) {
+    if (err.message.startsWith("HTTP")) {
+      alert(`Raportul nu a putut fi generat: ${err.message}`);
+    } else {
+      setBackendAvailable(false);
+    }
+  }
 }
 
 async function handleResolveClick() {
@@ -295,12 +614,68 @@ async function handleHealthTestClick() {
   }
 }
 
+
+// ---------- HoneyHealth: GET /api/health + GET /api/stats + GET /api/agents (API_CONTRACT secțiunile 9-10) ----------
+function healthBadgeClass(value) {
+  const v = String(value || "").toUpperCase();
+  if (["VERIFIED", "ONLINE", "PASSED", "PRESENT"].includes(v)) return "text-bg-success";
+  if (["DEGRADED", "MISSING", "FAILED", "OFFLINE"].includes(v)) return "text-bg-danger";
+  if (["PENDING"].includes(v)) return "text-bg-info text-dark";
+  return "text-bg-secondary";
+}
+
+function healthBadge(value) {
+  return `<span class="badge ${healthBadgeClass(value)}">${escapeHtml(String(value || "-").toUpperCase())}</span>`;
+}
+
+function renderHealth(health, stats, agents) {
+  const panel = document.getElementById("health-panel");
+  const protEl = document.getElementById("health-protection");
+  if (!panel || !protEl) return;
+  protEl.className = `badge ${healthBadgeClass(health.protection_status)}`;
+  protEl.textContent = health.protection_status || "UNVERIFIED";
+  const docs = Array.isArray(health.documents) ? health.documents : [];
+  const agent = Array.isArray(agents) && agents.length ? agents[0] : null;
+  const docRows = docs.length
+    ? docs.map((d) => `<tr><td><code>${escapeHtml(d.document_id)}</code></td><td>${escapeHtml(d.filename)}</td>
+        <td>${healthBadge(d.availability)}</td><td>${healthBadge(d.integrity_status)}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="text-muted">Niciun document-capcană. Creează unul: POST /api/documents.</td></tr>`;
+  panel.innerHTML = `
+    <div class="d-flex flex-wrap gap-4 mb-2">
+      <div>Agent: ${healthBadge(health.agent_status)}${agent ? ` <span class="text-muted">${escapeHtml(agent.hostname)} · monitor ${agent.monitor_running ? "pornit" : "oprit"} · ${escapeHtml(agent.tracked_files)} fișiere</span>` : ""}</div>
+      <div>Ultimul self-test: ${healthBadge(health.last_test_status)}</div>
+      ${stats ? `<div>Documente: <strong>${escapeHtml(stats.total_documents)}</strong> · Evenimente reale: <strong>${escapeHtml(stats.total_events)}</strong> · Incidente deschise: <strong>${escapeHtml(stats.open_incidents)}</strong> · Rezolvate: <strong>${escapeHtml(stats.resolved_incidents)}</strong></div>` : ""}
+    </div>
+    <table class="table table-sm mb-1">
+      <thead><tr><th>ID</th><th>Fișier</th><th>Disponibilitate</th><th>Integritate (SHA-256)</th></tr></thead>
+      <tbody>${docRows}</tbody>
+    </table>
+    <div class="text-muted">Un agent ONLINE nu înseamnă protecție verificată: VERIFIED cere self-test reușit și documente verificate.</div>`;
+}
+
+async function loadHealth() {
+  try {
+    const [health, stats, agents] = await Promise.all([
+      api("/api/health"),
+      api("/api/stats").catch(() => null),
+      api("/api/agents").catch(() => null),
+    ]);
+    renderHealth(health, stats, agents);
+  } catch (_) {
+    // Bannerul „Backend indisponibil” este gestionat în api()
+  }
+}
+
 async function pollTick() {
+  loadHealth();
   try {
     const incidents = await api("/api/incidents");
     renderTimeline(incidents);
     if (selectedIncidentId) {
       await loadIncidentDetail(selectedIncidentId);
+    }
+    if (selectedUsername) {
+      await loadUserHistory(selectedUsername);
     }
   } catch (_) {
     // Bannerul „Backend indisponibil” este gestionat în api()
@@ -320,5 +695,15 @@ document.addEventListener("DOMContentLoaded", () => {
   document
     .getElementById("btn-health-test")
     ?.addEventListener("click", handleHealthTestClick);
+  document
+    .getElementById("btn-export-md")
+    ?.addEventListener("click", () => handleExportClick("md"));
+  document
+    .getElementById("btn-export-pdf")
+    ?.addEventListener("click", () => handleExportClick("pdf"));
+  document
+    .getElementById("btn-close-history")
+    ?.addEventListener("click", closeUserHistory);
+  document.addEventListener("click", handleDocumentClick);
   startPolling();
 });

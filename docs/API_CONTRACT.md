@@ -43,8 +43,10 @@ Timestamp format: ISO 8601 UTC
 | GET | /api/health/test/pending | Retrieve pending tests |
 | GET | /api/incidents | List incidents |
 | GET | /api/incidents/{id} | Incident details |
+| GET | /api/incidents/{id}/report | Exportable incident report (Markdown or PDF) |
 | POST | /api/incidents/{id}/resolve | Resolve incident |
 | GET | /api/stats | Dashboard statistics |
+| GET | /api/users/{username}/history | User history: events, incidents, cumulative score |
 
 ## 5. Document object
 
@@ -214,6 +216,101 @@ Incident status:
 - open
 - resolved
 
+## 11.1 Risk score explanation (extension, backward compatible)
+
+Every incident object returned by GET /api/incidents, GET /api/incidents/{id} and
+POST /api/incidents/{id}/resolve has an extra field `risk_factors`: an ordered list that explains
+`risk_score`. The sum of `points` is always equal to `risk_score`.
+
+{
+    "incident_id": 1,
+    "risk_score": 90,
+    "risk_factors": [
+        {
+            "code": "EVENT_CORRELATION",
+            "description": "Incident nou: FILE_OPENED pe HS-001 (alt tip de acțiune): scor de pornire 50",
+            "points": 50,
+            "details": []
+        },
+        {
+            "code": "SOAR_ANALYSIS",
+            "description": "Analiză SOAR (nivel high, scor SOAR 75): +25 față de scorul anterior",
+            "points": 25,
+            "details": ["+25p: Proces asociat cu automatizare sau exfiltrare ('curl')", "+15p: ..."]
+        },
+        {
+            "code": "EVENT_CORRELATION",
+            "description": "Încă un eveniment real în același incident (FILE_MODIFIED pe HS-001): +15",
+            "points": 15,
+            "details": []
+        }
+    ]
+}
+
+Fields of a factor:
+- `code`: EVENT_CORRELATION (incident creation / one more correlated event), SOAR_ANALYSIS
+  (change caused by the SOAR engine) or UNEXPLAINED (incident created without details, e.g. before
+  this feature or by the anti-flood guard; one entry holding the whole score).
+- `description`: text for people (Romanian).
+- `points`: integer; can be negative when SOAR re-evaluates and lowers the score.
+- `details`: the individual SOAR factors that were computed for that evaluation (empty for other codes).
+
+Existing fields are unchanged. Clients that ignore `risk_factors` keep working.
+
+## 11.2 Exportable incident report (extension, backward compatible)
+
+GET /api/incidents/{id}/report?format=md
+GET /api/incidents/{id}/report?format=pdf
+
+`format` is `md` (default, `text/markdown; charset=utf-8`) or `pdf` (`application/pdf`).
+The response is a file download: `Content-Disposition: attachment; filename="honeyshare-incident-{id}.md|pdf"`.
+It is not JSON.
+
+The report contains only what the backend knows: summary (status, severity, risk score, first/last seen),
+the score explanation (`risk_factors`, section 11.1), the honeyfiles involved (filename, path, SHA-256 at
+creation), a chronological event timeline (user, process, source), how the events were detected and their
+limits, and a section left "to be completed" by a human analyst (impact, measures taken, probable cause).
+HoneyHealth test events are not included. Unknown values are shown as "-". The report is a starting
+point for documentation (for example NIS2 reporting), not an official notification.
+Text coming from events is escaped (Markdown and PDF).
+
+Errors (standard error object): 404 if the incident does not exist, 400 if `format` is not `md` or `pdf`.
+
+## 11.3 Response recommendation (extension, backward compatible)
+
+GET /api/incidents/{id} (details only, not the list) has an extra field `recommendation`:
+
+{
+    "recommendation": {
+        "action": "ISOLATE_HOST",
+        "label": "Izolare stație",
+        "priority": "high",
+        "reasons": [
+            "Scor de risc 90/100 (peste 70: ridicat).",
+            "Procese asociate cu transfer sau automatizare: curl.",
+            "Utilizatori identificați (auditd): kali."
+        ],
+        "steps": ["După confirmarea unui om, deconectează stația de la rețea ..."],
+        "requires_human_decision": true,
+        "note": "Recomandare automată bazată pe reguli. Sistemul nu execută nicio acțiune: decizia aparține unui om."
+    }
+}
+
+The system only recommends; it never isolates a host or blocks an account by itself.
+- `action`: `NONE` (incident resolved), `MONITOR`, `ISOLATE_HOST`, `BLOCK_ACCOUNT`.
+- `priority`: `low` (score < 40), `medium` (40-69), `high` (>= 70).
+- `reasons`: why, in plain language (score, modified/deleted files, transfer tools, identified users, recurrence).
+- `steps`: suggested next steps for a human. `requires_human_decision` is always true.
+
+Rules (deterministic, evaluated in this order):
+1. incident `resolved` -> NONE.
+2. score >= 70 and (files modified/deleted/moved or a transfer tool such as curl/wget/scp/tar/python) -> ISOLATE_HOST.
+3. a known account other than root and (score >= 70, or score >= 40 and the user appears in other incidents) -> BLOCK_ACCOUNT.
+4. score >= 70 otherwise (unknown/external user or only root) -> ISOLATE_HOST.
+5. otherwise -> MONITOR.
+Usernames that are IP addresses (canary beacon) are external sources, not accounts. `root` is never recommended for blocking.
+The exported report (section 11.2) includes the same recommendation.
+
 ## 12. API response conventions
 
 Successful read:
@@ -263,3 +360,46 @@ the frontend must display a connection error.
 - AI analysis is optional.
 - Do not invent missing security evidence.
 - A heartbeat alone does not verify detection.
+
+## 15. User history (extension, backward compatible)
+
+GET /api/users/{username}/history?limit=100
+
+Shows who touched the honeyfiles and what else that user did. `username` matches the `username`
+field of stored events (filled by the agent through auditd on Linux; for canary beacons it is the
+client IP). Test events (`is_test: true`) are excluded. `limit` caps the `events` array
+(default 100, min 1, max 500, newest first, like GET /api/events).
+
+Response (HTTP 200):
+
+{
+    "username": "kali",
+    "event_count": 2,
+    "incident_count": 1,
+    "first_seen": "2026-12-06T10:00:00Z",
+    "last_seen": "2026-12-06T10:00:05Z",
+    "documents": ["HS-001", "HS-002"],
+    "processes": ["cat", "python3"],
+    "cumulative_score": 57,
+    "severity": "medium",
+    "score_breakdown": [
+        {"code": "FILE_OPENED", "description": "...", "points": 10},
+        {"code": "FILE_MODIFIED", "description": "...", "points": 25}
+    ],
+    "incidents": [ { "incident_id": 1, "risk_score": 70, "status": "open", "...": "incident object" } ],
+    "events": [ { "event_id": "...", "event_type": "FILE_MODIFIED", "...": "event object" } ]
+}
+
+Unknown user (no non-test events with that username): HTTP 404 with the standard error object.
+
+`cumulative_score` (0-100) is deterministic and explainable: the sum of `score_breakdown[].points`, capped at 100.
+- +10 / +15 / +25 / +25 / +35 once for each event type seen: FILE_OPENED / FILE_READ / FILE_MODIFIED / FILE_MOVED / FILE_DELETED
+- +2 for every event after the first (max +20) - code REPEATED_ACTIVITY
+- +10 for every different document after the first (max +20) - code MULTIPLE_DOCUMENTS
+- +10 for every open incident linked to the user (max +20) - code OPEN_INCIDENTS
+
+`severity`: high when score >= 70, medium when >= 40, otherwise low (same thresholds as incidents).
+This score is about a user across incidents; it does not replace `risk_score` of an incident.
+
+Agent note (HoneyFusion): when auditd is available, events carry `process_name`, `username` and
+`source: "inotify+auditd"`. Without auditd these stay null and `source` stays "inotify".
