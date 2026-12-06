@@ -200,6 +200,18 @@ class HealthTestRequest(BaseModel):
     agent_id: str
 
 
+# Explicatia scorului de risc (risk_factors): cod separat in risk_explain.py
+import risk_explain
+risk_explain.ensure_schema(get_db)
+
+# Raport de incident exportabil: GET /api/incidents/{id}/report (cod separat in incident_report.py)
+from incident_report import create_router as create_incident_report_router
+app.include_router(create_incident_report_router(get_db))
+
+# Recomandare de raspuns (doar recomanda, nu executa nimic): cod separat in recommendation.py
+import recommendation
+
+
 # ==========================================
 # 1. PING
 # ==========================================
@@ -375,6 +387,7 @@ def submit_event(payload: SecurityEventRequest, request: Request):
     conn = get_db()
     res = process_security_event(conn, payload.model_dump())
     conn.close()
+    risk_explain.record_correlation(get_db, res.get("incident_id"), payload.event_type, payload.document_id)
     # Evenimentele de test HoneyHealth si duplicatele NU declanseaza SOAR
     # (contract: evenimentele de test nu creeaza incidente).
     if payload.is_test or res.get("status") == "duplicate_ignored":
@@ -390,6 +403,7 @@ def submit_event(payload: SecurityEventRequest, request: Request):
         timestamp=getattr(payload, "timestamp", None),
         existing_incident_id=res.get("incident_id"),
     )
+    risk_explain.record_soar(get_db, soar_report)
     return res
 
 
@@ -428,8 +442,9 @@ def track_canary_beacon(document_id: str, request: Request):
         "is_test": False,
         "test_id": None,
     }
-    process_security_event(conn, ev)
+    res = process_security_event(conn, ev)
     conn.close()
+    risk_explain.record_correlation(get_db, res.get("incident_id"), ev["event_type"], document_id)
     return Response(content=TRANSPARENT_GIF, media_type="image/gif")
 
 
@@ -620,7 +635,7 @@ def list_incidents():
     conn = get_db()
     rows = conn.execute("SELECT * FROM incidents ORDER BY incident_id DESC").fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    return [risk_explain.attach(dict(r)) for r in rows]
 
 
 @app.get("/api/incidents/{incident_id}")
@@ -643,8 +658,9 @@ def get_incident_details(incident_id: int):
         item["is_test"] = bool(item["is_test"])
         events.append(item)
 
-    result = dict(inc)
+    result = risk_explain.attach(dict(inc))
     result["events"] = events
+    result["recommendation"] = recommendation.build(get_db, result, events)
     return result
 
 
@@ -658,7 +674,7 @@ def resolve_incident(incident_id: int):
 
     conn.execute("UPDATE incidents SET status = 'resolved' WHERE incident_id = ?", (incident_id,))
     conn.commit()
-    updated = dict(conn.execute("SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)).fetchone())
+    updated = risk_explain.attach(dict(conn.execute("SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)).fetchone()))
     conn.close()
     return updated
 
@@ -998,6 +1014,7 @@ def evaluate_access_report(payload: AccessAnalysisRequest):
         process_name=payload.process_name,
         timestamp=payload.timestamp,
     )
+    risk_explain.record_soar(get_db, report)
     return {
         "document_id": payload.document_id,
         "event_type": payload.event_type,
