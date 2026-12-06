@@ -19,6 +19,8 @@ from xml.sax.saxutils import escape as xml_escape
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
+import recommendation
+
 try:  # explicația scorului există doar dacă modulul risk_explain este în backend
     import risk_explain
 except ImportError:  # pragma: no cover
@@ -56,6 +58,7 @@ def collect_report_data(conn, incident_id: int):
     agent = conn.execute("SELECT * FROM agents WHERE agent_id = ?", (incident["agent_id"],)).fetchone()
     return {
         "incident": incident,
+        "recommendation": recommendation.for_incident(conn, incident, events),
         "events": events,
         "documents": documents,
         "agent": dict(agent) if agent else None,
@@ -110,14 +113,25 @@ def build_markdown(d: dict) -> str:
             lines.append(f"  - {md(detail)}")
     if not inc["risk_factors"]:
         lines.append("Explicația scorului nu este disponibilă.")
-    lines += ["", "## 3. Documente-capcană implicate", ""]
+    rec = d["recommendation"]
+    lines += [
+        "",
+        "## 3. Recomandare de răspuns",
+        "",
+        f"**{md(rec['label'])}** (prioritate: {md(rec['priority'])})",
+        "",
+    ]
+    lines += [f"- {md(r)}" for r in rec["reasons"]]
+    lines += ["", "Pași sugerați:", ""] + [f"{i}. {md(x)}" for i, x in enumerate(rec["steps"], 1)]
+    lines += ["", f"_{md(rec['note'])}_"]
+    lines += ["", "## 4. Documente-capcană implicate", ""]
     if d["documents"]:
         lines += ["| ID | Fișier | Cale | SHA-256 la creare |", "| --- | --- | --- | --- |"]
         for doc in d["documents"]:
             lines.append(f"| {md(doc['document_id'])} | {md(doc.get('filename'))} | {md(doc.get('path'))} | `{doc.get('sha256') or '-'}` |")
     else:
         lines.append("Niciun document asociat.")
-    lines += ["", "## 4. Cronologie", ""]
+    lines += ["", "## 5. Cronologie", ""]
     if d["events"]:
         lines += ["| Moment (UTC) | Eveniment | Document | Utilizator | Proces | Sursă |", "| --- | --- | --- | --- | --- | --- |"]
         for e in d["events"]:
@@ -126,7 +140,7 @@ def build_markdown(d: dict) -> str:
         lines.append("Niciun eveniment real asociat.")
     lines += [
         "",
-        "## 5. Cum a fost detectat și limite",
+        "## 6. Cum a fost detectat și limite",
         "",
         f"- Surse de evenimente: {md(', '.join(d['sources']) if d['sources'] else None)}.",
         "- `inotify` arată ce s-a întâmplat cu fișierul; utilizatorul și procesul apar doar când sursa include `auditd`. Un `-` înseamnă necunoscut, nu absent.",
@@ -137,7 +151,7 @@ def build_markdown(d: dict) -> str:
         lines.append(f"- Agent {md(d['agent']['agent_id'])}: gazdă {md(d['agent']['hostname'])}, ultimul heartbeat {md(d['agent']['last_heartbeat'])}.")
     lines += [
         "",
-        "## 6. Evaluare și răspuns (de completat de analist)",
+        "## 7. Evaluare și răspuns (de completat de analist)",
         "",
         "- Impact asupra datelor și serviciilor: _de completat_",
         "- Măsuri luate: _de completat_",
@@ -228,7 +242,16 @@ def build_pdf(d: dict) -> bytes:
     if not inc["risk_factors"]:
         story.append(Paragraph(t("Explicația scorului nu este disponibilă."), body))
 
-    story.append(Paragraph(t("3. Documente-capcană implicate"), h2))
+    rec = d["recommendation"]
+    story.append(Paragraph(t("3. Recomandare de răspuns"), h2))
+    story.append(Paragraph(t(f"{rec['label']} (prioritate: {rec['priority']})"), ParagraphStyle("rec", parent=body, fontName=bold)))
+    for reason in rec["reasons"]:
+        story.append(Paragraph(t("- " + reason), body))
+    for i, step in enumerate(rec["steps"], 1):
+        story.append(Paragraph(t(f"{i}. {step}"), small))
+    story.append(Paragraph(t(rec["note"]), small))
+
+    story.append(Paragraph(t("4. Documente-capcană implicate"), h2))
     if d["documents"]:
         story.append(table(
             [["ID", "Fișier", "SHA-256 la creare"]] + [[x["document_id"], x.get("filename"), x.get("sha256")] for x in d["documents"]],
@@ -236,7 +259,7 @@ def build_pdf(d: dict) -> bytes:
     else:
         story.append(Paragraph(t("Niciun document asociat."), body))
 
-    story.append(Paragraph(t("4. Cronologie"), h2))
+    story.append(Paragraph(t("5. Cronologie"), h2))
     if d["events"]:
         story.append(table(
             [["Moment (UTC)", "Eveniment", "Doc.", "Utilizator", "Proces", "Sursă"]]
@@ -246,12 +269,12 @@ def build_pdf(d: dict) -> bytes:
         story.append(Paragraph(t("Niciun eveniment real asociat."), body))
 
     story += [
-        Paragraph(t("5. Cum a fost detectat și limite"), h2),
+        Paragraph(t("6. Cum a fost detectat și limite"), h2),
         Paragraph(t(f"Surse de evenimente: {', '.join(d['sources']) or '-'}."), body),
         Paragraph(t("inotify arată ce s-a întâmplat cu fișierul; utilizatorul și procesul apar doar când sursa include auditd. "
                     "Un '-' înseamnă necunoscut. FILE_OPENED arată că fișierul a fost deschis, nu neapărat că i s-a citit conținutul. "
                     "Evenimentele de test HoneyHealth nu sunt incluse."), body),
-        Paragraph(t("6. Evaluare și răspuns (de completat de analist)"), h2),
+        Paragraph(t("7. Evaluare și răspuns (de completat de analist)"), h2),
         Paragraph(t("Impact asupra datelor și serviciilor: de completat"), body),
         Paragraph(t("Măsuri luate: de completat"), body),
         Paragraph(t("Cauza probabilă: de completat"), body),

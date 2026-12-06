@@ -204,6 +204,9 @@ risk_explain.ensure_schema(get_db)
 from incident_report import create_router as create_incident_report_router
 app.include_router(create_incident_report_router(get_db))
 
+# Recomandare de raspuns (doar recomanda, nu executa nimic): cod separat in recommendation.py
+import recommendation
+
 
 # ==========================================
 # 1. PING
@@ -653,6 +656,7 @@ def get_incident_details(incident_id: int):
 
     result = risk_explain.attach(dict(inc))
     result["events"] = events
+    result["recommendation"] = recommendation.build(get_db, result, events)
     return result
 
 

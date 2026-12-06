@@ -275,6 +275,41 @@ Text coming from events is escaped (Markdown and PDF).
 
 Errors (standard error object): 404 if the incident does not exist, 400 if `format` is not `md` or `pdf`.
 
+## 11.3 Response recommendation (extension, backward compatible)
+
+GET /api/incidents/{id} (details only, not the list) has an extra field `recommendation`:
+
+{
+    "recommendation": {
+        "action": "ISOLATE_HOST",
+        "label": "Izolare stație",
+        "priority": "high",
+        "reasons": [
+            "Scor de risc 90/100 (peste 70: ridicat).",
+            "Procese asociate cu transfer sau automatizare: curl.",
+            "Utilizatori identificați (auditd): kali."
+        ],
+        "steps": ["După confirmarea unui om, deconectează stația de la rețea ..."],
+        "requires_human_decision": true,
+        "note": "Recomandare automată bazată pe reguli. Sistemul nu execută nicio acțiune: decizia aparține unui om."
+    }
+}
+
+The system only recommends; it never isolates a host or blocks an account by itself.
+- `action`: `NONE` (incident resolved), `MONITOR`, `ISOLATE_HOST`, `BLOCK_ACCOUNT`.
+- `priority`: `low` (score < 40), `medium` (40-69), `high` (>= 70).
+- `reasons`: why, in plain language (score, modified/deleted files, transfer tools, identified users, recurrence).
+- `steps`: suggested next steps for a human. `requires_human_decision` is always true.
+
+Rules (deterministic, evaluated in this order):
+1. incident `resolved` -> NONE.
+2. score >= 70 and (files modified/deleted/moved or a transfer tool such as curl/wget/scp/tar/python) -> ISOLATE_HOST.
+3. a known account other than root and (score >= 70, or score >= 40 and the user appears in other incidents) -> BLOCK_ACCOUNT.
+4. score >= 70 otherwise (unknown/external user or only root) -> ISOLATE_HOST.
+5. otherwise -> MONITOR.
+Usernames that are IP addresses (canary beacon) are external sources, not accounts. `root` is never recommended for blocking.
+The exported report (section 11.2) includes the same recommendation.
+
 ## 12. API response conventions
 
 Successful read:
