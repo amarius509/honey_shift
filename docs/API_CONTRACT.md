@@ -214,6 +214,47 @@ Incident status:
 - open
 - resolved
 
+## 11.1 Risk score explanation (extension, backward compatible)
+
+Every incident object returned by GET /api/incidents, GET /api/incidents/{id} and
+POST /api/incidents/{id}/resolve has an extra field `risk_factors`: an ordered list that explains
+`risk_score`. The sum of `points` is always equal to `risk_score`.
+
+{
+    "incident_id": 1,
+    "risk_score": 90,
+    "risk_factors": [
+        {
+            "code": "EVENT_CORRELATION",
+            "description": "Incident nou: FILE_OPENED pe HS-001 (alt tip de acțiune): scor de pornire 50",
+            "points": 50,
+            "details": []
+        },
+        {
+            "code": "SOAR_ANALYSIS",
+            "description": "Analiză SOAR (nivel high, scor SOAR 75): +25 față de scorul anterior",
+            "points": 25,
+            "details": ["+25p: Proces asociat cu automatizare sau exfiltrare ('curl')", "+15p: ..."]
+        },
+        {
+            "code": "EVENT_CORRELATION",
+            "description": "Încă un eveniment real în același incident (FILE_MODIFIED pe HS-001): +15",
+            "points": 15,
+            "details": []
+        }
+    ]
+}
+
+Fields of a factor:
+- `code`: EVENT_CORRELATION (incident creation / one more correlated event), SOAR_ANALYSIS
+  (change caused by the SOAR engine) or UNEXPLAINED (incident created without details, e.g. before
+  this feature or by the anti-flood guard; one entry holding the whole score).
+- `description`: text for people (Romanian).
+- `points`: integer; can be negative when SOAR re-evaluates and lowers the score.
+- `details`: the individual SOAR factors that were computed for that evaluation (empty for other codes).
+
+Existing fields are unchanged. Clients that ignore `risk_factors` keep working.
+
 ## 12. API response conventions
 
 Successful read:
@@ -263,45 +304,3 @@ the frontend must display a connection error.
 - AI analysis is optional.
 - Do not invent missing security evidence.
 - A heartbeat alone does not verify detection.
-
-## 16. Risk score explanation (extension, backward compatible)
-
-Every incident object returned by GET /api/incidents, GET /api/incidents/{id} and
-POST /api/incidents/{id}/resolve has an extra field `risk_factors`: an ordered list that explains
-`risk_score`. The sum of `points` is always equal to `risk_score`.
-
-{
-    "incident_id": 1,
-    "risk_score": 90,
-    "risk_factors": [
-        {
-            "code": "EVENT_CORRELATION",
-            "description": "Incident nou: FILE_OPENED pe HS-001 (alt tip de acțiune): scor de pornire 50",
-            "points": 50,
-            "details": []
-        },
-        {
-            "code": "SOAR_ANALYSIS",
-            "description": "Analiză SOAR (nivel high, scor SOAR 75): +25 față de scorul anterior",
-            "points": 25,
-            "details": ["+25p: Proces asociat cu automatizare sau exfiltrare ('curl')", "+15p: ..."]
-        },
-        {
-            "code": "EVENT_CORRELATION",
-            "description": "Încă un eveniment real în același incident (FILE_MODIFIED pe HS-001): +15",
-            "points": 15,
-            "details": []
-        }
-    ]
-}
-
-Fields of a factor:
-- `code`: EVENT_CORRELATION (incident creation / one more correlated event), SOAR_ANALYSIS
-  (change caused by the SOAR engine) or UNEXPLAINED (incident created without details, e.g. before
-  this feature or by the anti-flood guard; one entry holding the whole score).
-- `description`: text for people (Romanian).
-- `points`: integer; can be negative when SOAR re-evaluates and lowers the score.
-- `details`: the individual SOAR factors that were computed for that evaluation (empty for other codes).
-
-Existing fields are unchanged. Clients that ignore `risk_factors` keep working.
-

@@ -145,10 +145,6 @@ def init_db():
 
 init_db()
 
-# Explicatia scorului de risc (risk_factors): cod separat in risk_explain.py
-import risk_explain
-risk_explain.ensure_schema(get_db)
-
 
 # --- Formatare erori conform Sectiunea 12 din API_CONTRACT ---
 @app.exception_handler(HTTPException)
@@ -198,6 +194,11 @@ class HealthReportRequest(BaseModel):
 
 class HealthTestRequest(BaseModel):
     agent_id: str
+
+
+# Explicatia scorului de risc (risk_factors): cod separat in risk_explain.py
+import risk_explain
+risk_explain.ensure_schema(get_db)
 
 
 # ==========================================
