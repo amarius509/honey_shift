@@ -11,13 +11,17 @@ const MOCK_DB = {
     {
       incident_id: 1,
       agent_id: "AGENT-001",
-      risk_score: 70,
+      risk_score: 85,
       severity: "high",
       status: "open",
       first_seen: "2026-12-05T12:30:00Z",
       last_seen: "2026-12-05T12:30:10Z",
       event_count: 4,
       summary: "Possible unauthorized document access",
+      risk_factors: [
+        { code: "EVENT_CORRELATION", description: "Incident nou: FILE_READ pe HS-001 (citire/modificare/ștergere): scor de pornire 70", points: 70, details: [] },
+        { code: "SOAR_ANALYSIS", description: "Analiză SOAR (nivel high, scor SOAR 85): +15 față de scorul anterior", points: 15, details: ["+35p: Citire document-capcană (posibilă recunoaștere)", "+25p: Proces asociat cu automatizare sau exfiltrare ('python3')", "+15p: Accesare în afara orelor de program (ora 22:10)"] }
+      ],
       events: [
         {
           event_id: "evt-001",

@@ -249,6 +249,7 @@ function renderIncidentDetails(incident) {
       <dt class="col-sm-3">First / Last Seen</dt>
       <dd class="col-sm-9">${escapeHtml(incident.first_seen || "-")} → ${escapeHtml(incident.last_seen || "-")}</dd>
     </dl>
+    ${renderRiskFactors(incident)}
     <div class="p-3 bg-light border rounded">
       <div class="fw-semibold mb-1">Evenimente asociate</div>
       ${eventsHtml}
@@ -256,6 +257,36 @@ function renderIncidentDetails(incident) {
   `;
 
   resolveBtn.disabled = incident.status === "resolved";
+}
+
+// ---------- De ce acest scor: incident.risk_factors (API_CONTRACT secțiunea 11.1) ----------
+function renderRiskFactors(incident) {
+  const factors = Array.isArray(incident.risk_factors) ? incident.risk_factors : null;
+  if (!factors || factors.length === 0) {
+    return `<div class="p-3 mb-3 border rounded text-muted small">Explicația scorului nu este disponibilă (backend fără risk_factors).</div>`;
+  }
+  const total = factors.reduce((sum, f) => sum + (Number(f.points) || 0), 0);
+  const items = factors
+    .map((f) => {
+      const pts = Number(f.points) || 0;
+      const badgeClass = pts < 0 ? "text-bg-success" : "text-bg-dark";
+      const details =
+        Array.isArray(f.details) && f.details.length > 0
+          ? `<ul class="mb-0 mt-1 ps-3 text-muted">${f.details.map((d) => `<li>${escapeHtml(d)}</li>`).join("")}</ul>`
+          : "";
+      return `<li class="list-group-item small d-flex justify-content-between align-items-start gap-2">
+        <div class="text-start">${escapeHtml(f.description || f.code || "")}${details}</div>
+        <span class="badge ${badgeClass} flex-shrink-0">${pts > 0 ? "+" : ""}${escapeHtml(pts)}</span>
+      </li>`;
+    })
+    .join("");
+  return `
+    <div class="p-3 mb-3 bg-light border rounded">
+      <div class="fw-semibold mb-1">De ce acest scor
+        <span class="text-muted fw-normal">(total ${escapeHtml(total)}, risc afișat ${escapeHtml(incident.risk_score ?? "-")})</span>
+      </div>
+      <ul class="list-group mt-2">${items}</ul>
+    </div>`;
 }
 
 // ---------- Utilizator + proces (completate de agent prin auditd) ----------
