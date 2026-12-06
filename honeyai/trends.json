@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "source": "local:trends.json",
+  "reviewed": "2026-12-05",
+  "note": "Selecție editorială a echipei pe baza rapoartelor publice de mai jos (fără cifre citate). Verificați la sursă înainte de a cita în prezentare. Actualizarea online (CISA KEV, RSS) este un pas următor; demo-ul rulează offline din acest fișier.",
+  "references": [
+    {"name": "ENISA Threat Landscape", "url": "https://www.enisa.europa.eu/topics/cyber-threats/threats-and-trends"},
+    {"name": "Verizon Data Breach Investigations Report (DBIR)", "url": "https://www.verizon.com/business/resources/reports/dbir/"},
+    {"name": "CISA Known Exploited Vulnerabilities Catalog", "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"}
+  ],
+  "trends": [
+    {
+      "id": "cloud-keys",
+      "label": "Chei de acces cloud",
+      "description": "Atacatorii caută chei de acces cloud uitate în fișiere de configurare și backup-uri.",
+      "sources": ["Verizon DBIR (credențiale furate)", "ENISA Threat Landscape"],
+      "weight": 3,
+      "file_types": ["txt", "json"],
+      "departments": ["IT"],
+      "name_stems": ["aws_credentials_backup", "cloud_access_keys", "deploy_keys_old"],
+      "kind": "text",
+      "llm_hint": "a text/JSON note with cloud access keys left by an administrator (key id, secret, region, owner e-mail)",
+      "fallback": {"lines": [
+        "# cloud access - {COMPANY} ({DEPT})",
+        "owner={EMAIL}",
+        "region=eu-central-1",
+        "aws_access_key_id={AWS_KEY_ID}",
+        "aws_secret_access_key={AWS_SECRET}",
+        "bucket=backup-{ID}.{DOMAIN}",
+        "rotated={DATE}"
+      ]}
+    },
+    {
+      "id": "sso-tokens",
+      "label": "Token-uri SSO / API",
+      "description": "Token-uri de sesiune și chei API sunt vândute și refolosite pentru a ocoli parola și MFA.",
+      "sources": ["Verizon DBIR (acces cu credențiale)", "ENISA Threat Landscape"],
+      "weight": 2,
+      "file_types": ["json", "txt"],
+      "departments": ["IT"],
+      "name_stems": ["sso_session_tokens", "api_tokens_export", "service_accounts_tokens"],
+      "kind": "text",
+      "llm_hint": "an export of service account API tokens and SSO sessions (account name, token, expiry date)",
+      "fallback": {"lines": [
+        "# export tokeni servicii - {DOMAIN}",
+        "service_account={USERNAME}@{DOMAIN}",
+        "sso_session_token={TOKEN}",
+        "api_token={TOKEN}",
+        "portal={URL}",
+        "expires={DATE}"
+      ]}
+    },
+    {
+      "id": "password-backup",
+      "label": "Backup de parole",
+      "description": "Exporturile din managere de parole și fișierele „parole.csv” sunt prima țintă după o compromitere.",
+      "sources": ["Verizon DBIR (credențiale)", "ENISA Threat Landscape"],
+      "weight": 3,
+      "file_types": ["csv"],
+      "departments": ["IT"],
+      "name_stems": ["passwords_export", "parole_backup", "shared_logins"],
+      "kind": "table",
+      "rows": [8, 14],
+      "llm_hint": "a password manager export with columns for site, username, password and note",
+      "fallback": {"header": "site,username,password,note", "row": "{URL},{USERNAME},{PASSWORD},{DEPT}"}
+    },
+    {
+      "id": "vpn-access",
+      "label": "Acces VPN și dispozitive edge",
+      "description": "VPN-urile și echipamentele de margine sunt frecvent exploatate; configurările lor conțin credențiale.",
+      "sources": ["CISA KEV (vulnerabilități în VPN/edge)", "ENISA Threat Landscape"],
+      "weight": 2,
+      "file_types": ["txt", "csv"],
+      "departments": ["IT"],
+      "name_stems": ["vpn_accounts", "vpn_config_backup", "firewall_admin_access"],
+      "kind": "table",
+      "rows": [6, 10],
+      "llm_hint": "a list of VPN accounts with gateway host, username, password and last login",
+      "fallback": {"header": "gateway,username,password,last_login", "row": "{HOST},{USERNAME},{PASSWORD},{DATE}"}
+    },
+    {
+      "id": "payroll-hr",
+      "label": "Date salariale și HR",
+      "description": "Statele de plată și listele de angajați alimentează frauda de tip BEC și șantajul cu date.",
+      "sources": ["Verizon DBIR (BEC, extorsiune)", "ENISA Threat Landscape"],
+      "weight": 2,
+      "file_types": ["csv"],
+      "departments": ["HR", "Financiar"],
+      "name_stems": ["salarii", "payroll_export", "angajati_contracte"],
+      "kind": "table",
+      "rows": [8, 15],
+      "llm_hint": "a payroll list with employee id, name, department, salary and bank account",
+      "fallback": {"header": "employee_id,name,department,salary_ron,iban", "row": "{ID},{NAME},{DEPT},{SALARY},{IBAN}"}
+    },
+    {
+      "id": "backup-inventory",
+      "label": "Inventar servere și backup-uri",
+      "description": "Ransomware-ul vizează backup-urile; inventarul de servere arată atacatorului unde sunt.",
+      "sources": ["ENISA Threat Landscape (ransomware)", "CISA KEV"],
+      "weight": 2,
+      "file_types": ["csv", "txt"],
+      "departments": ["IT"],
+      "name_stems": ["server_inventory", "backup_schedule", "nas_access_list"],
+      "kind": "table",
+      "rows": [6, 12],
+      "llm_hint": "a server and backup inventory with host, IP, admin account, admin password and backup job",
+      "fallback": {"header": "host,ip,admin_account,admin_password,backup_job", "row": "{HOST},{IP},{USERNAME},{PASSWORD},nightly-{ID}"}
+    },
+    {
+      "id": "customer-data",
+      "label": "Date clienți / pacienți",
+      "description": "Exporturile de clienți sau pacienți sunt vândute sau folosite pentru extorsiune.",
+      "sources": ["Verizon DBIR (date personale)", "ENISA Threat Landscape"],
+      "weight": 1,
+      "file_types": ["csv"],
+      "departments": ["Financiar", "HR"],
+      "name_stems": ["clienti_export", "pacienti_lista", "contacte_programari"],
+      "kind": "table",
+      "rows": [10, 18],
+      "llm_hint": "a customer or patient contact list with id, name, e-mail, phone and last visit date",
+      "fallback": {"header": "client_id,name,email,phone,last_visit", "row": "{ID},{NAME},{EMAIL},{PHONE},{DATE}"}
+    }
+  ]
+}

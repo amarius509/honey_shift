@@ -23,7 +23,7 @@ backend-ul și așteaptă `/api/health`; creează 4 documente-capcană de demo d
 (cere parola sudo o dată; fără auditd agentul pornește cu `--no-auditd`); pornește agentul și așteaptă heartbeat-ul;
 deschide Firefox la <http://127.0.0.1:5000/>. Loguri și PID-uri: `.run/` (nu intră în Git).
 
-Opțiuni `start`: `--no-auditd`, `--no-browser`, `--no-docs`. Variabile: `HONEYSHARE_PORT=5001`, `HONEYSHARE_INSTALL_AUDITD=1`
+Opțiuni `start`: `--no-auditd`, `--no-browser`, `--no-docs`, `--honeyai` (pornește Ollama dacă e instalat și rulează un ciclu HoneyAI). Variabile: `HONEYSHARE_PORT=5001`, `HONEYSHARE_INSTALL_AUDITD=1`
 (instalează auditd fără întrebare). Dacă portul 5000 e ocupat de un backend din alt folder (tab vechi), scriptul
 se oprește și îți spune ce PID să oprești — nu pornește peste el.
 
@@ -59,3 +59,15 @@ Teste: `pytest tests/` (din rădăcina proiectului).
 1. @BotFather → `/newbot` → copiezi token-ul. Îi scrii botului un mesaj, apoi deschizi `https://api.telegram.org/bot<TOKEN>/getUpdates` și notezi `chat.id`.
 2. În `.env` (nu merge în Git; model în `.env.example`): `TELEGRAM_BOT_TOKEN=...` și `TELEGRAM_CHAT_ID=...`.
 3. Repornești backend-ul. Butonul „Test alertă Telegram” din dashboard trimite un mesaj marcat TEST. Detalii: `docs/API_CONTRACT.md` secțiunea 19.
+
+## HoneyAI: capcane adaptive după trenduri (AI local, opțional)
+
+Un panou nou în dashboard generează capcane fictive pe baza trendurilor actuale (chei cloud, token-uri SSO, backup de parole, VPN...),
+cu un model AI **local** (Ollama, `llama3.2:3b`) sau, dacă Ollama nu rulează, cu Faker. Totul merge offline pe Kali.
+
+```bash
+curl -fsSL https://ollama.com/install.sh | sh && ollama pull llama3.2:3b   # o singură dată, cu internet
+./honeyshare.sh start --honeyai        # sau: ./honeyshare.sh honeyai run (un ciclu), ./honeyshare.sh honeyai status
+```
+Ghid complet (utilizatorul `honeyai`, cron duminică 03:00, ce s-a testat și ce nu): [`docs/HONEYAI.md`](docs/HONEYAI.md). Contract: secțiunea 20 din `docs/API_CONTRACT.md`.
+

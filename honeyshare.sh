@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # HoneyShare - pornire dintr-o singura comanda (Linux / Kali).
 #
-#   ./honeyshare.sh start [--no-auditd] [--no-browser] [--no-docs]
+#   ./honeyshare.sh start [--no-auditd] [--no-browser] [--no-docs] [--honeyai]
 #   ./honeyshare.sh stop
 #   ./honeyshare.sh status
 #   ./honeyshare.sh reset [--yes]        sterge baza de date si documentele-capcana (cu confirmare)
 #   ./honeyshare.sh demo                 ruleaza scenariul de demo (Health test + o citire controlata)
 #   ./honeyshare.sh open                 deschide dashboardul in browser
 #   ./honeyshare.sh logs [backend|agent] urmareste logurile (Ctrl+C iese)
+#   ./honeyshare.sh honeyai [status|ollama|run]   HoneyAI: stare AI local / porneste Ollama / un ciclu de generare
 #
 # Ce face "start" (idempotent: il poti rula de oricate ori):
 #   1. verifica/creeaza .venv si instaleaza requirements.txt
@@ -42,6 +43,8 @@ AGENT_PID="$RUN_DIR/agent.pid"
 BACKEND_LOG="$RUN_DIR/backend.log"
 AGENT_LOG="$RUN_DIR/agent.log"
 AUDITD_LOG="$RUN_DIR/auditd_setup.log"
+OLLAMA_PID="$RUN_DIR/ollama.pid"
+OLLAMA_LOG="$RUN_DIR/ollama.log"
 INODE_FILE="$RUN_DIR/honeydir.inode"
 
 # documente-capcana de demo: nume|departament|tip (se creeaza doar daca baza e goala)
@@ -147,7 +150,7 @@ ensure_venv() {
   local want have
   want="$(sha256sum "$ROOT/requirements.txt" | cut -d' ' -f1)"
   have="$(cat "$VENV/.requirements.sha256" 2>/dev/null || true)"
-  if [ "$want" != "$have" ] || ! "$PY" -I -c 'import fastapi, uvicorn, watchdog, requests, dotenv, docx, reportlab, pydantic' 2>/dev/null; then
+  if [ "$want" != "$have" ] || ! "$PY" -I -c 'import fastapi, uvicorn, watchdog, requests, dotenv, docx, reportlab, pydantic, faker' 2>/dev/null; then
     info "Instalez dependențele din requirements.txt (poate dura 1-2 minute prima dată) ..."
     if "$PY" -m pip install --disable-pip-version-check -q -r "$ROOT/requirements.txt"; then
       echo "$want" > "$VENV/.requirements.sha256"
@@ -272,6 +275,55 @@ start_backend() {
   err "Backend-ul nu a pornit. Ultimele linii din $BACKEND_LOG:"
   tail -n 15 "$BACKEND_LOG" >&2
   return 1
+}
+
+
+# ---------- HoneyAI (AI local prin Ollama; fara Ollama -> Faker) ----------
+ollama_url()   { local u; u="$(env_value OLLAMA_URL)"; echo "${u:-http://127.0.0.1:11434}"; }
+ollama_model() { local m; m="$(env_value HONEYAI_OLLAMA_MODEL)"; echo "${m:-llama3.2:3b}"; }
+ollama_up()    { curl -fsS --noproxy '*' --max-time 3 "$(ollama_url)/api/tags" 2>/dev/null; }
+
+honeyai_ollama() {  # porneste `ollama serve` in fundal daca e instalat si nu ruleaza
+  if ollama_up >/dev/null; then ok "Ollama răspunde la $(ollama_url)"; else
+    if ! command -v ollama >/dev/null 2>&1; then
+      warn "Ollama nu e instalat: HoneyAI folosește Faker (fără AI). Instalare (o dată, cu internet): curl -fsSL https://ollama.com/install.sh | sh"
+      return 1
+    fi
+    mkdir -p "$RUN_DIR"
+    info "Pornesc Ollama (ollama serve) ..."
+    ( cd "$ROOT" && nohup ollama serve >>"$OLLAMA_LOG" 2>&1 & echo $! > "$OLLAMA_PID" )
+    local i; for i in $(seq 1 30); do ollama_up >/dev/null && break; sleep 0.5; done
+    ollama_up >/dev/null || { err "Ollama nu a pornit. Vezi $OLLAMA_LOG (poate rula deja ca serviciu systemd: systemctl status ollama)"; return 1; }
+    ok "Ollama pornit"
+  fi
+  if ! ollama_up | grep -q "\"$(ollama_model)\""; then
+    warn "Modelul $(ollama_model) nu e descărcat. Rulează o dată (cu internet): ollama pull $(ollama_model)"
+    return 1
+  fi
+  ok "Model AI disponibil: $(ollama_model)"
+}
+
+cmd_honeyai() {
+  local sub="${1:-status}"
+  case "$sub" in
+    status)
+      printf '%s\n' "${C_BOLD}== HoneyAI ==${C_X}"
+      if ollama_up >/dev/null; then ok "Ollama    : răspunde ($(ollama_url)), model dorit: $(ollama_model)"
+      else warn "Ollama    : nu răspunde -> generare cu Faker (./honeyshare.sh honeyai ollama îl pornește)"; fi
+      if is_honeyshare_backend; then
+        api_get /api/honeyai/status | pyj 'import sys,json; d=json.load(sys.stdin); print("     Backend   : generator efectiv =", d["llm"]["effective"], "| capcane HoneyAI active:", d["active_traps"], "/", d["max_traps"], "| profil:", d["profile"]["domain"])' 2>/dev/null \
+          || warn "Backend-ul nu are /api/honeyai/status (versiune veche?)"
+      else warn "Backend oprit (./honeyshare.sh start)"; fi;;
+    ollama) honeyai_ollama;;
+    run)
+      is_honeyshare_backend || die "Backend-ul nu rulează. Pornește-l: ./honeyshare.sh start"
+      ensure_venv
+      honeyai_ollama || true
+      info "Rulez un ciclu HoneyAI (poate dura câteva zeci de secunde: așteaptă confirmarea HoneyHealth) ..."
+      ( cd "$ROOT" && BACKEND_URL="$API" HONEYAI_BACKEND_URL="$API" "$PY" -m honeyai.run --trigger cli )
+      printf '%s\n' "  Vezi rezultatul în dashboard: panoul „HoneyAI”  ($URL)";;
+    *) die "Folosește: ./honeyshare.sh honeyai [status|ollama|run]";;
+  esac
 }
 
 # ---------- 5. documente-capcana ----------
@@ -402,13 +454,13 @@ open_browser() {
 }
 
 # ---------- comenzi ----------
-NO_AUDITD=0; NO_BROWSER=0; NO_DOCS=0
+NO_AUDITD=0; NO_BROWSER=0; NO_DOCS=0; WITH_HONEYAI=0
 
 cmd_start() {
   local arg
   for arg in "$@"; do
     case "$arg" in
-      --no-auditd) NO_AUDITD=1;; --no-browser) NO_BROWSER=1;; --no-docs) NO_DOCS=1;;
+      --no-auditd) NO_AUDITD=1;; --no-browser) NO_BROWSER=1;; --no-docs) NO_DOCS=1;; --honeyai) WITH_HONEYAI=1;;
       *) die "Opțiune necunoscută pentru start: $arg";;
     esac
   done
@@ -426,6 +478,10 @@ cmd_start() {
   [ "$NO_DOCS" -eq 0 ] && { ensure_docs || exit 1; }
   setup_auditd
   start_agent || exit 1
+  if [ "$WITH_HONEYAI" -eq 1 ]; then
+    honeyai_ollama || true
+    ( cd "$ROOT" && BACKEND_URL="$API" HONEYAI_BACKEND_URL="$API" "$PY" -m honeyai.run --trigger cli ) || warn "Ciclul HoneyAI a eșuat (vezi mesajele de mai sus)"
+  fi
   [ "$NO_BROWSER" -eq 0 ] && [ "$fresh_backend" -eq 1 ] && open_browser
   echo
   print_summary
@@ -443,6 +499,9 @@ cmd_stop() {
   pid="$(live_pid "$BACKEND_PID" 'uvicorn')"
   if [ -n "$pid" ]; then kill_pid "$pid" && ok "Backend oprit (PID $pid)" || err "Nu am putut opri backend-ul PID $pid"; stopped=1; fi
   rm -f "$AGENT_PID" "$BACKEND_PID" 2>/dev/null
+  pid="$(live_pid "$OLLAMA_PID" 'ollama')"   # doar Ollama pornit de noi (nu serviciul systemd al sistemului)
+  if [ -n "$pid" ]; then kill_pid "$pid" && ok "Ollama oprit (PID $pid)"; stopped=1; fi
+  rm -f "$OLLAMA_PID" 2>/dev/null
   if port_busy; then
     local other cwd; other="$(port_pid)"; cwd="$(readlink "/proc/${other:-0}/cwd" 2>/dev/null || true)"
     if [ -n "$other" ] && [ "$cwd" = "$ROOT/backend" ]; then
@@ -595,7 +654,7 @@ cmd_logs() {
   esac
 }
 
-usage() { sed -n '2,22p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,23p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 CMD="${1:-}"; [ $# -gt 0 ] && shift
 case "$CMD" in
@@ -606,6 +665,7 @@ case "$CMD" in
   demo)   cmd_demo;;
   open)   open_browser;;
   logs)   cmd_logs "$@";;
+  honeyai) cmd_honeyai "$@";;
   restart) cmd_stop; cmd_start "$@";;
   ""|-h|--help|help) usage;;
   *) err "Comandă necunoscută: $CMD"; usage; exit 2;;
