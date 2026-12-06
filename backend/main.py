@@ -200,6 +200,10 @@ class HealthTestRequest(BaseModel):
 import risk_explain
 risk_explain.ensure_schema(get_db)
 
+# Raport de incident exportabil: GET /api/incidents/{id}/report (cod separat in incident_report.py)
+from incident_report import create_router as create_incident_report_router
+app.include_router(create_incident_report_router(get_db))
+
 
 # ==========================================
 # 1. PING
