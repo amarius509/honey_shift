@@ -26,7 +26,6 @@ class Handler(FileSystemEventHandler):
         self.docs = {}
         self._mtime = None
         self._refresh()
-        self.test_path = os.path.abspath(selftest.TEST_FILE)
 
     def _refresh(self):
         """Reîncarcă lista documentelor dacă .registry.json s-a schimbat (documente noi de la backend)."""
@@ -42,10 +41,10 @@ class Handler(FileSystemEventHandler):
         self._refresh()
         path = os.path.abspath(path)
         is_test, test_id = False, None
-        if path == self.test_path:  # fișierul dedicat self-test-ului
+        if selftest.is_test_path(path):  # fișierele dedicate self-test-ului
             test_id = selftest.current()
-            if test_id is None or event_type != "FILE_OPENED":
-                return  # în afara unui test, fișierul acesta nu generează evenimente
+            if test_id is None:
+                return  # în afara unui test, fișierele acestea nu generează evenimente
             doc_id, is_test = selftest.TEST_DOC_ID, True
         else:
             doc_id = self.docs.get(path)

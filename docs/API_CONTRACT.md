@@ -39,6 +39,9 @@ Timestamp format: ISO 8601 UTC
 | GET | /api/agents | List agents |
 | POST | /api/health/report | Submit health report |
 | GET | /api/health | Protection status |
+| GET | /api/notifications/status | Is Telegram alerting configured? (section 19) |
+| POST | /api/notifications/test | Send a clearly marked TEST alert to Telegram (section 19) |
+| GET | /api/health/coverage | Coverage proof: detection demonstrated by HoneyHealth (section 17) |
 | POST | /api/health/test | Start protection test |
 | GET | /api/health/test/pending | Retrieve pending tests |
 | GET | /api/incidents | List incidents |
@@ -451,3 +454,177 @@ Example event (SSH session from 192.168.1.50):
     "test_id": null,
     "source_ip": "192.168.1.50"
 }
+
+## 17. Coverage proof - "Detecție dovedită" (extension, backward compatible)
+
+New, read-only, additive endpoint. No existing endpoint, field or status changes meaning
+(`GET /api/health` and `protection_status` are untouched).
+
+GET /api/health/coverage            (optional query: `?agent_id=AGENT-001`; default = the agent with the newest heartbeat)
+
+Answers: "which parts of the detection chain has HoneyHealth *demonstrated* recently?". It only reads the database:
+it never creates events, incidents or tests. Self-test events keep `is_test: true` + `test_id` and never create incidents (section 10).
+
+Response:
+
+{
+    "agent_id": "AGENT-001",
+    "status": "VERIFIED",                 // VERIFIED | DEGRADED | UNVERIFIED
+    "coverage_percent": 100,              // 0-100, see "Score"
+    "proof_ttl_seconds": 86400,           // how long a detection proof stays valid (env HONEYSHARE_PROOF_TTL_SECONDS)
+    "last_test_at": "2026-12-06T10:00:00Z",   // creation time of the newest self-test, or null
+    "last_proof_at": "2026-12-06T10:00:03Z",  // newest detection proof, or null
+    "checks": [
+        {
+            "id": "detect_opened",        // heartbeat | detect_opened | detect_modified | detect_moved | detect_deleted | integrity | attribution
+            "label": "Detectare deschidere fișier",
+            "event_type": "FILE_OPENED",  // null for heartbeat / integrity / attribution
+            "required": true,             // false = not part of coverage_percent
+            "status": "proven",           // proven | partial | stale | failed | unproven | observed
+            "proven_at": "2026-12-06T10:00:03Z",   // null if never proven
+            "age_seconds": 42,
+            "detail": "Demonstrat de self-testul 3f2a9c1e."
+        }
+    ],
+    "missing": [ { "id": "detect_moved", "label": "...", "status": "failed", "reason": "..." } ],
+    "documents": {
+        "total": 3,
+        "verified_now": 3,                // latest integrity report <= 60 s old, file present, hash matches
+        "verified_in_ttl": 3,             // had a good integrity report within proof_ttl_seconds
+        "items": [ { "document_id": "HS-001", "filename": "Employee_Salaries_HS-001.csv",
+                     "status": "verified",       // verified | stale | failed | unverified
+                     "verified_at": "2026-12-06T10:00:10Z", "verified_in_ttl": true } ]
+    },
+    "test_history": [                     // newest first, max 10
+        { "test_id": "uuid", "status": "passed", "created_at": "...", "completed_at": "...", "is_test": true,
+          "proven_event_types": ["FILE_OPENED", "FILE_MODIFIED", "FILE_MOVED", "FILE_DELETED"],
+          "missing_event_types": [] }
+    ],
+    "limitations": [ "..." ]
+}
+
+How a check becomes `proven`:
+- `heartbeat`: the agent's last heartbeat is <= 20 s old and `monitor_running` is true.
+- `detect_*`: the newest self-test event of that `event_type` (`is_test = true`) whose `test_id` belongs to a
+  self-test of the same agent that the backend confirmed (`status: passed`). A forged `is_test` event with an
+  unknown `test_id`, and any real (non-test) event, are NOT proof.
+- `integrity`: every document of the agent has a latest integrity report (`POST /api/health/report`) <= 60 s old
+  with `file_exists` and `integrity_ok` true.
+- `attribution` (user/IP through auditd): optional, not part of the percent. Only `observed` (a real event with
+  `auditd` in `source` and a username within the TTL) or `unproven`; there is no dedicated self-test for it.
+
+Other statuses: `stale` = proof older than `proof_ttl_seconds` (or integrity report older than 60 s);
+`failed` = a finished self-test (older than 40 s) did not produce that event type, the agent is offline / monitor
+stopped, or a document is missing / has a different hash; `partial` = integrity proven for only some documents;
+`unproven` = no evidence yet.
+
+Score: the 6 required checks weigh the same. `proven` = 1, `integrity` = fraction of verified documents, every other
+status = 0. `coverage_percent = round(100 * sum / 6)`.
+`status`: any `failed` or `stale` required check -> `DEGRADED`; else any `unproven` / `partial` -> `UNVERIFIED`;
+else `VERIFIED`. This is separate from `protection_status` of `GET /api/health`.
+
+Agent change (no new API fields): the self-test (section 10) now performs four real actions on dedicated fictional
+files in the honeyfiles folder - read `_selftest.txt` (FILE_OPENED), rewrite it (FILE_MODIFIED), rename it and back
+(FILE_MOVED), delete `_selftest_delete.txt` (FILE_DELETED). Each is detected by the real file monitor and sent with
+`is_test: true` and the same `test_id`. The first event is still FILE_OPENED, so the test is confirmed within the 30 s timeout as before.
+An agent that only sends FILE_OPENED keeps working: the other three checks become `failed` after its first finished test.
+
+Limits (stated openly): the self-test proves the monitor on the honeyfiles folder using a dedicated test file, not each
+document individually; inotify/watchdog does not see every read; integrity (SHA-256) detects content changes, not reads;
+auditd adds user/IP but has its own limits (docs/AUDITD.md).
+
+## 18. MITRE ATT&CK labels for the explainable score (extension, backward compatible)
+
+`GET /api/incidents/{id}` (details only: not the list, not `resolve`) has an extra field `mitre`. It maps the observed
+behaviour to MITRE ATT&CK techniques (https://attack.mitre.org). **The mapping is indicative**: simple deterministic
+rules that say what the behaviour *resembles*; it does not prove that an attacker used the technique. `risk_factors`
+(section 11.1) is NOT changed; the labels of each factor are in `mitre.factors`, aligned by position.
+
+{
+    "mitre": {
+        "indicative": true,
+        "note": "Mapare orientativă MITRE ATT&CK, ...",
+        "techniques": [
+            {
+                "id": "T1560.001",
+                "name": "Archive Collected Data: Archive via Utility",
+                "tactic": "Collection",
+                "tactic_id": "TA0009",
+                "url": "https://attack.mitre.org/techniques/T1560/001/",
+                "evidence": ["proces 'tar'"]
+            }
+        ],
+        "attack_chain": [
+            {"tactic": "Collection", "tactic_id": "TA0009", "url": "https://attack.mitre.org/tactics/TA0009/",
+             "technique_ids": ["T1005", "T1560.001"]}
+        ],
+        "chain_summary": "Discovery → Collection → Exfiltration",
+        "factors": [
+            {"index": 0, "code": "EVENT_CORRELATION", "techniques": [ {technique without evidence} ], "details": []},
+            {"index": 1, "code": "SOAR_ANALYSIS", "techniques": [ ... ], "details": [ [ {technique} ], [], ... ]}
+        ]
+    }
+}
+
+- `techniques`: all techniques of the incident (union of event-based rules and of the factors), ordered by tactic, then id.
+  `evidence`: why (at most 5 entries, then "+N altele").
+- `attack_chain`: the tactics reached, in ATT&CK matrix order (Initial Access, Execution, Defense Evasion, Credential Access,
+  Discovery, Lateral Movement, Collection, Exfiltration, Impact). Only the main tactic of each technique is used.
+- `factors[i]` belongs to `risk_factors[i]` (`index`, `code`); `factors[i].details[j]` belongs to `risk_factors[i].details[j]`
+  (list of technique objects, empty when none). Technique objects here have no `evidence`.
+- Empty incident: `techniques`, `attack_chain` and `factors` are empty lists and `chain_summary` is "".
+- HoneyHealth test events (`is_test`) are never mapped.
+
+Rules (backend/mitre_attack.py):
+
+| Observation | Technique(s) |
+| --- | --- |
+| FILE_OPENED / FILE_READ | T1083 File and Directory Discovery, T1005 Data from Local System |
+| FILE_MODIFIED | T1565.001 Stored Data Manipulation |
+| 5 or more real FILE_MODIFIED in the incident | also T1486 Data Encrypted for Impact (resembles mass encryption) |
+| FILE_DELETED | T1485 Data Destruction, T1070.004 File Deletion |
+| FILE_MOVED | T1074.001 Local Data Staging |
+| process tar, zip, gzip, bzip2, xz, 7z, rar | T1560.001 Archive via Utility |
+| process scp, sftp, rsync, ftp | T1048 Exfiltration Over Alternative Protocol |
+| process curl, wget, nc, ncat, netcat | T1041 Exfiltration Over C2 Channel |
+| process python* / powershell, pwsh | T1059.006 / T1059.001 |
+| event with `source_ip` and `auditd` in `source` (SSH session) | T1021.004 Remote Services: SSH |
+| username root, admin, administrator, system | T1078 Valid Accounts |
+| BACKEND-GUARD incident (API flood blocked) | T1110 Brute Force, T1499 Endpoint Denial of Service |
+
+Processes are matched by whole word (`sync` does not match `nc`; `python3.11` matches `python`). Off-hours access,
+weekend and watchlist recurrence raise the score but have no ATT&CK technique, so they carry no label.
+The exported report (section 11.2) has a new section "2.1 Tehnici MITRE ATT&CK (orientativ)" (other sections keep their numbers).
+Limits: the labels depend on the same event sources as the rest of the product (inotify does not see every read; user,
+process and IP exist only with auditd), so a missing label does not mean the behaviour did not happen.
+
+## 19. Telegram alerts (extension, backward compatible)
+
+Optional and additive. Without configuration nothing changes: no request leaves the backend and every existing
+endpoint behaves exactly as before. No existing field is changed.
+
+Configuration (environment or the local `.env`, never committed; see `.env.example`):
+`TELEGRAM_BOT_TOKEN` (from @BotFather) and `TELEGRAM_CHAT_ID`. The token is a secret: it is never logged and never returned by the API.
+
+When an alert is sent (after the incident score is final, in a background task with a 3 s timeout):
+- only for REAL events (`POST /api/events` with `is_test: false`, and the canary beacon `GET /track/{document_id}`);
+  self-test events (`is_test: true`) and duplicate `event_id`s never alert;
+- once for a new incident, and once more if its severity rises (low -> medium -> high). Further events of the
+  same incident do not alert (alert-fatigue control). The state is in memory: after a backend restart an open incident may alert again;
+- a Telegram failure (offline, bad token) is only logged: the event is still stored and `201` is still returned.
+
+Message content (plain text, metadata only, never file content): incident id, severity and score, `document_id`,
+`event_type`, `source`, `username`, `process_name`, `source_ip` and the dashboard URL (`HONEYSHARE_PUBLIC_URL`).
+
+GET /api/notifications/status
+
+{ "telegram_configured": true }
+
+POST /api/notifications/test      (no body)
+
+Sends a message that says it is a TEST and not a real incident. It creates no event and no incident.
+
+{ "status": "sent", "is_test": true }     // sent | not_configured | failed | rate_limited (min 5 s between tests)
+
+Limits (stated openly): delivery depends on Internet access to `api.telegram.org` and on Telegram; the dashboard stays
+the source of truth. Whether the phone vibrates depends on the phone's notification settings.

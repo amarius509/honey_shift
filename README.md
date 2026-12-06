@@ -45,3 +45,9 @@ Oprește backend-ul și agentul, apoi: `rm -rf data/honeyshare.db data/honeyfile
 - inotify raportează deschidere/modificare/ștergere/mutare; **nu** distinge sigur „citire”. Fără auditd, `username`/`process_name` rămân `null`.
 - Self-testul dovedește lanțul fișier → agent → server → bază de date → dashboard, nu că orice atac ar fi detectat.
 - Regulile de risc sunt deterministe (fără LLM); sistemul doar **recomandă**, nu execută acțiuni.
+
+## Alerte Telegram (opțional)
+
+1. @BotFather → `/newbot` → copiezi token-ul. Îi scrii botului un mesaj, apoi deschizi `https://api.telegram.org/bot<TOKEN>/getUpdates` și notezi `chat.id`.
+2. În `.env` (nu merge în Git; model în `.env.example`): `TELEGRAM_BOT_TOKEN=...` și `TELEGRAM_CHAT_ID=...`.
+3. Repornești backend-ul. Butonul „Test alertă Telegram” din dashboard trimite un mesaj marcat TEST. Detalii: `docs/API_CONTRACT.md` secțiunea 19.

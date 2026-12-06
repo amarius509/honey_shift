@@ -21,6 +21,9 @@
     </div>
     <div class="d-flex align-items-center gap-2">
       <span id="status" class="badge text-bg-secondary">Not connected</span>
+      <button id="btn-notify-test" type="button" class="btn btn-sm btn-outline-info" title="Trimite o alertă de TEST pe Telegram (nu e incident)">
+        Test alertă Telegram
+      </button>
       <button id="btn-health-test" type="button" class="btn btn-sm btn-outline-light">
         Run Health Test
       </button>
@@ -38,6 +41,22 @@
             <span id="health-protection" class="badge text-bg-secondary">UNVERIFIED</span>
           </div>
           <div id="health-panel" class="card-body text-muted small">Se încarcă...</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Detectie dovedita: GET /api/health/coverage (API_CONTRACT sectiunea 17) -->
+    <div class="row g-3 mb-3">
+      <section class="col-12">
+        <div class="card shadow-sm">
+          <div class="card-header d-flex justify-content-between align-items-center">
+            <span class="fw-semibold">Coverage proof — detecție dovedită de HoneyHealth</span>
+            <span>
+              <span id="coverage-percent" class="badge text-bg-secondary">0%</span>
+              <span id="coverage-status" class="badge text-bg-secondary">UNVERIFIED</span>
+            </span>
+          </div>
+          <div id="coverage-panel" class="card-body text-muted small">Se încarcă...</div>
         </div>
       </section>
     </div>
