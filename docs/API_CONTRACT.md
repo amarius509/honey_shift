@@ -50,6 +50,14 @@ Timestamp format: ISO 8601 UTC
 | POST | /api/incidents/{id}/resolve | Resolve incident |
 | GET | /api/stats | Dashboard statistics |
 | GET | /api/users/{username}/history | User history: events, incidents, cumulative score |
+| GET | /api/honeyai/status | HoneyAI: local AI state, profile, running flag (section 20) |
+| GET | /api/honeyai/trends | HoneyAI: current trends with their sources (section 20) |
+| GET | /api/honeyai/runs | HoneyAI: audit log of runs (section 20) |
+| POST | /api/honeyai/regenerate | HoneyAI: "Regenerate now" button (section 20) |
+| GET | /api/honeyai/touch-stats | HoneyAI: real touches per trap/trend, no alerts (section 20) |
+| GET | /api/honeyai/verify | HoneyAI: HoneyHealth check of new traps (section 20) |
+| POST | /api/honeyai/runs | HoneyAI: write an audit record (section 20, HoneyAI key) |
+| POST | /api/honeyai/retire | HoneyAI: retire an unused HoneyAI trap (section 20, HoneyAI key) |
 
 ## 5. Document object
 
@@ -628,3 +636,79 @@ Sends a message that says it is a TEST and not a real incident. It creates no ev
 
 Limits (stated openly): delivery depends on Internet access to `api.telegram.org` and on Telegram; the dashboard stays
 the source of truth. Whether the phone vibrates depends on the phone's notification settings.
+
+## 20. HoneyAI - adaptive traps by trends (extension, backward compatible)
+
+Optional and additive. Existing fields and behaviour do not change; the new fields are only present for traps created by HoneyAI
+(`origin: "honeyai"`). Full guide (Romanian, with the Kali steps): `docs/HONEYAI.md`.
+
+**Safety model.** The AI (local Ollama, or Claude API if `ANTHROPIC_API_KEY` is set, or Faker) writes only a *template* with
+placeholders (`{NAME}`, `{PASSWORD}`, ...). The code fills the placeholders with synthetic values and a validator rejects real-looking
+data and executable code, both in the template and in the final file. The backend validates again (defense in depth).
+
+### 20.1 POST /api/documents - optional new fields
+
+{
+    "name": "hr-salarii-2025",
+    "department": "HR",
+    "file_type": "csv",                       // with "content": csv | txt | json
+    "content": "id,name\n1,Ion Exemplu\n",    // OPTIONAL. If present, written as is (after validation) instead of the generator
+    "modified_at": "2025-06-01T10:20:30Z",    // OPTIONAL. Modification time shown on disk (realism)
+    "origin": "honeyai",                      // OPTIONAL. HoneyAI traps must send content
+    "trend_id": "payroll-hr", "trend_label": "Date salariale si HR",
+    "trend_source": "Verizon DBIR · local:trends.json", "generator": "ollama:llama3.2:3b"   // OPTIONAL labels
+}
+
+Response: the document object (section 5) plus, for HoneyAI traps only: `origin`, `trend_id`, `trend_label`, `trend_source`, `generator`.
+Errors: `422` content rejected by the validator (message starts with "Conținut respins de validator"), `400` bad type / missing content, `401` HoneyAI trap without the HoneyAI key when `HONEYAI_API_KEY` is set.
+
+GET /api/documents now also returns `origin` ("manual" | "honeyai") and `trend_id`, `trend_label`, `trend_source`, `generator`
+(null for manual documents). Retired HoneyAI traps are not listed (nor counted in `/api/health`, `/api/stats`, `/api/health/coverage`).
+
+### 20.2 HoneyAI key (header `X-HoneyAI-Key`)
+
+A request that presents the key may ONLY call: `POST/GET /api/documents`, `GET /api/honeyai/{touch-stats,verify,trends,runs}`,
+`POST /api/honeyai/{runs,retire}`, `GET /api/ping`. Anything else returns `403` (no alerts, incidents, events, health, agents; no resolve, no delete, no health test).
+Wrong key or no key configured: `401`. Requests without the header behave exactly as before. When `HONEYAI_API_KEY` is set, HoneyAI writes
+(`POST /api/honeyai/runs`, `POST /api/honeyai/retire`, creating HoneyAI traps) require the key; when it is not set (dev mode) they are open.
+Honest limit: the rest of the MVP API has no authentication, so the key limits what the HoneyAI client can do, not what other clients can do.
+
+### 20.3 Endpoints
+
+GET /api/honeyai/status
+{ "llm": {"mode": "auto", "effective": "ollama:llama3.2:3b" | "anthropic" | "faker",
+          "ollama": {"available": true, "model": "llama3.2:3b", "detail": "..."}, "anthropic_configured": false},
+  "running": false, "running_trigger": null,
+  "profile": {"company": "...", "domain": "...", "departments": ["HR"], "sector": "..."},
+  "active_traps": 8, "max_traps": 8, "replace_fraction": 0.3, "key_required": true }
+
+GET /api/honeyai/trends
+{ "source": "local:trends.json", "reviewed": "2026-12-05", "note": "...", "references": [{"name": "...", "url": "..."}],
+  "trends": [{"id": "cloud-keys", "label": "...", "description": "...", "sources": ["..."], "weight": 3,
+              "active_documents": 2, "touches": 1}] }
+
+GET /api/honeyai/touch-stats      (real events only: `is_test = false`; never exposes alerts or incidents)
+{ "trends": {"cloud-keys": {"documents": 2, "touches": 3}},
+  "documents": {"HS-004": {"trend_id": "cloud-keys", "status": "active", "touches": 3, "last_touch": "2026-12-06T10:00:00Z"}} }
+
+GET /api/honeyai/verify?ids=HS-009,HS-010      (stat only: the file is NOT opened, so it never creates a false event)
+[{ "document_id": "HS-009", "file_on_disk": true, "sha256_recorded": true,
+   "agent_report": "PRESENT|MISSING|UNKNOWN", "integrity": "PASSED|FAILED|UNVERIFIED", "verified": true }]
+
+POST /api/honeyai/runs    (audit record; 201)   |   GET /api/honeyai/runs?limit=20 (newest first)
+{ "run_id": "uuid", "trigger": "cron|cli|manual", "started_at": "...Z", "finished_at": "...Z", "status": "ok|partial|failed",
+  "generator": "ollama:llama3.2:3b", "llm_detail": "...", "trends_source": "local:trends.json", "trends": ["cloud-keys"],
+  "items": [{ "action": "created|retired|failed", "document_id": "HS-009", "filename": "...", "trend_id": "...", "trend_label": "...",
+              "trend_source": "...", "generator": "...", "verification": "passed|pending|failed|null", "detail": "..." }] }
+
+POST /api/honeyai/retire   { "document_id": "HS-001", "reason": "..." }
+Soft retirement of a HoneyAI trap that was never touched: it disappears from lists/health/stats and its file is deleted after
+`HONEYAI_RETIRE_GRACE` seconds (default 30, so the agent drops it from its registry first and the deletion is not an alert). Rows are kept, so
+past incidents stay readable. `404` not a HoneyAI trap, `409` already retired.
+
+POST /api/honeyai/regenerate   (no body)  -> 202 { "status": "started", "trigger": "manual" }  |  409 a run is already in progress
+Starts a run in the background (the dashboard button "Regenerează acum"). Progress: `running` in `/api/honeyai/status`, result in `/api/honeyai/runs`.
+
+Rotation rules (deterministic, explainable): ~30% of the active HoneyAI traps are replaced per run (at least one); only traps that were
+never touched are retired, oldest first; new traps are drawn by trend weight x (1 + historical touches of that type), halved for types whose traps were never touched.
+

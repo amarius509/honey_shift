@@ -192,6 +192,34 @@ async function mockApi(path, options = {}) {
     };
   }
 
+  // MOCK (marcat): forma raspunsurilor /api/honeyai/* din API_CONTRACT sectiunea 20
+  if (cleanPath === "/api/honeyai/status" && method === "GET") {
+    return { llm: { mode: "auto", ollama: { available: true, model: "llama3.2:3b", detail: "MOCK" }, anthropic_configured: false,
+      effective: "ollama:llama3.2:3b" }, running: false, running_trigger: null,
+      profile: { company: "Clinica Demo (MOCK)", domain: "clinica-demo.example", departments: ["HR", "Financiar", "IT"], sector: "clinică" },
+      active_traps: 2, max_traps: 8, replace_fraction: 0.3, key_required: false };
+  }
+  if (cleanPath === "/api/honeyai/trends" && method === "GET") {
+    return { source: "local:trends.json (MOCK)", reviewed: "2026-12-05", note: "MOCK", references: [],
+      trends: [
+        { id: "cloud-keys", label: "Chei de acces cloud", description: "MOCK", sources: ["Verizon DBIR", "ENISA Threat Landscape"], weight: 3, active_documents: 1, touches: 2 },
+        { id: "payroll-hr", label: "Date salariale și HR", description: "MOCK", sources: ["Verizon DBIR"], weight: 2, active_documents: 1, touches: 0 },
+      ] };
+  }
+  if (cleanPath === "/api/honeyai/runs" && method === "GET") {
+    return [{ run_id: "mock-run-1", trigger: "cron", started_at: new Date().toISOString(), finished_at: new Date().toISOString(),
+      status: "ok", generator: "ollama:llama3.2:3b", llm_detail: "MOCK", trends_source: "local:trends.json", trends: ["cloud-keys"],
+      items: [{ action: "created", document_id: "HS-900", filename: "aws_credentials_backup_IT_2025.txt", trend_id: "cloud-keys",
+        trend_label: "Chei de acces cloud", trend_source: "MOCK", generator: "ollama:llama3.2:3b", verification: "passed", detail: "MOCK" }] }];
+  }
+  if (cleanPath === "/api/honeyai/regenerate" && method === "POST") {
+    return { status: "started", trigger: "manual" };
+  }
+  if (cleanPath === "/api/documents" && method === "GET") {
+    return [{ document_id: "HS-900", filename: "aws_credentials_backup_IT_2025.txt", department: "IT", origin: "honeyai",
+      trend_id: "cloud-keys", trend_label: "Chei de acces cloud", trend_source: "MOCK", generator: "ollama:llama3.2:3b" }];
+  }
+
   if (cleanPath === "/api/notifications/test" && method === "POST") {
     return { status: "not_configured", is_test: true }; // MOCK
   }

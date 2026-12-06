@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import honeyai_api
 import notifier
 import source_ip as sip
 from generators import (
@@ -151,6 +152,7 @@ def init_db():
     sip.ensure_columns(conn)  # baze de date mai vechi: adauga coloanele source_ip
     conn.commit()
     conn.close()
+    honeyai_api.ensure_schema(get_db)  # tabele HoneyAI (aditive)
 
 
 init_db()
@@ -162,6 +164,10 @@ app.include_router(create_user_history_router(get_db))
 # Detectie dovedita: GET /api/health/coverage (cod separat in coverage_proof.py, doar citeste)
 from coverage_proof import create_router as create_coverage_router
 app.include_router(create_coverage_router(get_db))
+
+# HoneyAI: capcane adaptive dupa trenduri, /api/honeyai/* (cod separat in honeyai_api.py, aditiv)
+honeyai_api.install_scope_middleware(app)
+app.include_router(honeyai_api.create_router(get_db, lambda: HONEYFILES_DIR))
 
 
 # --- Formatare erori conform Sectiunea 12 din API_CONTRACT ---
@@ -179,6 +185,14 @@ class DocumentCreateRequest(BaseModel):
     department: str
     file_type: str = "csv"
     agent_id: Optional[str] = "AGENT-001"
+    # OPTIONALE (aditiv, HoneyAI - API_CONTRACT sectiunea 20). Fara ele, comportamentul ramane cel vechi.
+    content: Optional[str] = None          # continut generat (doar csv/txt/json); trece prin validator
+    modified_at: Optional[str] = None      # data de modificare afisata pe disc (realism)
+    origin: Optional[str] = None           # "honeyai" pentru capcanele create de modul
+    trend_id: Optional[str] = None
+    trend_label: Optional[str] = None
+    trend_source: Optional[str] = None
+    generator: Optional[str] = None        # ex. "ollama:llama3.2:3b" sau "faker"
 
 
 class SecurityEventRequest(BaseModel):
@@ -243,9 +257,18 @@ def ping():
 # 2 & 3. DOCUMENTS (HONEYFILES)
 # ==========================================
 @app.post("/api/documents", status_code=201)
-def create_document(payload: DocumentCreateRequest):
+def create_document(payload: DocumentCreateRequest, request: Request):
     ext = payload.file_type.lower().lstrip(".")
-    if ext not in {"csv", "docx", "pdf"}:
+    is_honeyai = payload.origin == "honeyai" or getattr(request.state, "honeyai_key", False)
+    if is_honeyai and payload.content is None:
+        raise HTTPException(status_code=400, detail="Capcanele HoneyAI trebuie sa aiba 'content'.")
+    if is_honeyai and not honeyai_api.key_ok(request):
+        raise HTTPException(status_code=401, detail="Crearea capcanelor HoneyAI cere cheia HoneyAI.")
+    if payload.content is not None:
+        if ext not in {"csv"} | honeyai_api.EXTRA_TYPES:
+            raise HTTPException(status_code=400, detail="Cu 'content' file_type poate fi csv, txt sau json.")
+        honeyai_api.check_custom_content(payload.content, ext)
+    elif ext not in {"csv", "docx", "pdf"}:
         raise HTTPException(status_code=400, detail="Unsupported file_type. Use csv, docx, or pdf.")
 
     safe_base = "".join(c for c in payload.name if c.isalnum() or c in ("_", "-")).strip()
@@ -268,7 +291,9 @@ def create_document(payload: DocumentCreateRequest):
 
     tracking_url = f"{PUBLIC_URL}/track/{doc_id}"
 
-    if ext == "csv":
+    if payload.content is not None:
+        sha256 = honeyai_api.write_custom_file(abs_path, payload.content, payload.modified_at)
+    elif ext == "csv":
         sha256 = generate_canary_csv(abs_path, doc_id, payload.department)
     elif ext == "docx":
         sha256 = generate_canary_docx(abs_path, doc_id, payload.department, tracking_url)
@@ -285,10 +310,12 @@ def create_document(payload: DocumentCreateRequest):
         """,
         (doc_id, filename, payload.department, rel_path, sha256, agent_id, created_at),
     )
+    if is_honeyai:
+        honeyai_api.register_document(conn, doc_id, payload)
     conn.commit()
     conn.close()
 
-    return {
+    result = {
         "document_id": doc_id,
         "filename": filename,
         "department": payload.department,
@@ -297,14 +324,18 @@ def create_document(payload: DocumentCreateRequest):
         "agent_id": agent_id,
         "created_at": created_at,
     }
+    if is_honeyai:  # campuri aditive, doar pentru capcanele HoneyAI
+        result.update(origin="honeyai", trend_id=payload.trend_id, trend_label=payload.trend_label,
+                      trend_source=payload.trend_source, generator=payload.generator)
+    return result
 
 
 @app.get("/api/documents")
 def list_documents():
     conn = get_db()
-    rows = conn.execute("SELECT * FROM documents ORDER BY created_at DESC").fetchall()
+    docs = honeyai_api.list_documents_enriched(conn)  # fara capcanele HoneyAI retrase; +origin/trend_*
     conn.close()
-    return [dict(r) for r in rows]
+    return docs
 
 
 # ==========================================
@@ -554,7 +585,7 @@ def submit_health_report(payload: HealthReportRequest):
 def get_health_status():
     conn = get_db()
     agents = conn.execute("SELECT * FROM agents").fetchall()
-    docs = conn.execute("SELECT * FROM documents").fetchall()
+    docs = conn.execute(f"SELECT * FROM documents WHERE {honeyai_api.NOT_RETIRED}").fetchall()
     last_test = conn.execute("SELECT * FROM health_tests ORDER BY created_at DESC LIMIT 1").fetchone()
 
     agent_status = "OFFLINE"
@@ -727,7 +758,7 @@ def resolve_incident(incident_id: int):
 @app.get("/api/stats")
 def get_dashboard_stats():
     conn = get_db()
-    total_docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+    total_docs = conn.execute(f"SELECT COUNT(*) FROM documents WHERE {honeyai_api.NOT_RETIRED}").fetchone()[0]
     total_events = conn.execute("SELECT COUNT(*) FROM events WHERE is_test = 0").fetchone()[0]
     open_incidents = conn.execute("SELECT COUNT(*) FROM incidents WHERE status = 'open'").fetchone()[0]
     resolved_incidents = conn.execute("SELECT COUNT(*) FROM incidents WHERE status = 'resolved'").fetchone()[0]

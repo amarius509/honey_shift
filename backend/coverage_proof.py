@@ -127,7 +127,10 @@ def _detection_check(conn, agent_id, check_id, event_type, label, now, finished_
 
 def _integrity_documents(conn, now, agent_id):
     """Per document: starea ultimului raport de integritate (doar documentele agentului ales, dacă există)."""
-    docs = conn.execute("SELECT * FROM documents ORDER BY created_at DESC").fetchall()
+    # fara capcanele HoneyAI retrase (tabela honeyai_documents e creata de init_db)
+    docs = conn.execute("SELECT * FROM documents WHERE document_id NOT IN "
+                        "(SELECT document_id FROM honeyai_documents WHERE status = 'retired') "
+                        "ORDER BY created_at DESC").fetchall()
     items = []
     for d in docs:
         if agent_id and d["agent_id"] != agent_id:

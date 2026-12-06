@@ -8,6 +8,9 @@ let selectedIncidentDetail = null;
 let healthFeedbackUntil = 0;
 let lastHealthLabel = "";
 let selectedUsername = null;
+let docTrends = {}; // document_id -> document (din GET /api/documents), pentru eticheta trendului
+let honeyaiBusyUntil = 0;
+const honeyaiOpenRuns = new Set(); // rulări deschise în jurnal (altfel s-ar închide la fiecare reîmprospătare de 2 s)
 
 function getApiUrl(path) {
   const base =
@@ -757,7 +760,7 @@ function renderHealth(health, stats, agents) {
   const docs = Array.isArray(health.documents) ? health.documents : [];
   const agent = Array.isArray(agents) && agents.length ? agents[0] : null;
   const docRows = docs.length
-    ? docs.map((d) => `<tr><td><code>${escapeHtml(d.document_id)}</code></td><td>${escapeHtml(d.filename)}</td>
+    ? docs.map((d) => `<tr><td><code>${escapeHtml(d.document_id)}</code></td><td>${escapeHtml(d.filename)}${trendBadge(docTrends[d.document_id])}</td>
         <td>${healthBadge(d.availability)}</td><td>${healthBadge(d.integrity_status)}</td></tr>`).join("")
     : `<tr><td colspan="4" class="text-muted">Niciun document-capcană. Creează unul: POST /api/documents.</td></tr>`;
   panel.innerHTML = `
@@ -775,11 +778,14 @@ function renderHealth(health, stats, agents) {
 
 async function loadHealth() {
   try {
-    const [health, stats, agents] = await Promise.all([
+    const [health, stats, agents, documents] = await Promise.all([
       api("/api/health"),
       api("/api/stats").catch(() => null),
       api("/api/agents").catch(() => null),
+      api("/api/documents").catch(() => null),
     ]);
+    docTrends = {};
+    (Array.isArray(documents) ? documents : []).forEach((d) => { docTrends[d.document_id] = d; });
     renderHealth(health, stats, agents);
   } catch (_) {
     // Bannerul „Backend indisponibil” este gestionat în api()
@@ -880,9 +886,110 @@ async function loadCoverage() {
   }
 }
 
+// ---------- HoneyAI: GET /api/honeyai/{status,trends,runs} + POST /api/honeyai/regenerate (API_CONTRACT secțiunea 20) ----------
+function trendBadge(doc) {
+  if (!doc || !doc.trend_label) return "";
+  return ` <span class="badge text-bg-info text-dark" title="${escapeHtml(doc.trend_source || "")}">${escapeHtml(doc.trend_label)}</span>`;
+}
+
+const VERIFICATION_TEXT = {
+  passed: ["text-bg-success", "verificat"],
+  pending: ["text-bg-warning text-dark", "în așteptare"],
+  failed: ["text-bg-danger", "eșuat"],
+};
+
+function verificationBadge(v) {
+  if (!v) return "";
+  const [cls, text] = VERIFICATION_TEXT[v] || ["text-bg-secondary", v];
+  return `<span class="badge ${cls}">${escapeHtml(text)}</span>`;
+}
+
+function renderHoneyAI(status, trends, runs, docs) {
+  const panel = document.getElementById("honeyai-panel");
+  const llmEl = document.getElementById("honeyai-llm");
+  const btn = document.getElementById("btn-honeyai-regenerate");
+  if (!panel || !llmEl) return;
+  const eff = (status && status.llm && status.llm.effective) || "faker";
+  const isAi = eff !== "faker";
+  llmEl.className = `badge ${isAi ? "text-bg-success" : "text-bg-secondary"}`;
+  llmEl.textContent = isAi ? `AI local: ${eff}` : "Fără AI: Faker";
+  llmEl.title = status && status.llm && status.llm.ollama ? status.llm.ollama.detail : "";
+  const running = !!(status && status.running);
+  if (btn) {
+    btn.disabled = running || Date.now() < honeyaiBusyUntil;
+    btn.textContent = running ? "Rulează..." : "Regenerează acum";
+  }
+  const p = (status && status.profile) || {};
+  const trendRows = ((trends && trends.trends) || []).map((t) => `<tr>
+      <td>${escapeHtml(t.label)}<div class="text-muted">${escapeHtml(t.description)}</div></td>
+      <td>${(t.sources || []).map((s) => `<span class="badge text-bg-light border">${escapeHtml(s)}</span>`).join(" ")}</td>
+      <td class="text-center">${escapeHtml(t.active_documents)}</td>
+      <td class="text-center">${escapeHtml(t.touches)}</td></tr>`).join("");
+  const traps = (docs || []).filter((d) => d.origin === "honeyai");
+  const trapRows = traps.length
+    ? traps.map((d) => `<tr><td><code>${escapeHtml(d.document_id)}</code></td><td>${escapeHtml(d.filename)}</td>
+        <td>${trendBadge(d)}</td><td><code>${escapeHtml(d.generator || "-")}</code></td></tr>`).join("")
+    : `<tr><td colspan="4" class="text-muted">Nicio capcană HoneyAI încă. Apasă „Regenerează acum”.</td></tr>`;
+  const runList = (runs || []).slice(0, 5).map((r) => {
+    const items = (r.items || []).map((i) => `<tr>
+        <td>${escapeHtml(i.action)}</td><td><code>${escapeHtml(i.document_id || "-")}</code></td>
+        <td>${escapeHtml(i.filename || "")}</td><td>${escapeHtml(i.trend_label || "")}</td>
+        <td>${verificationBadge(i.verification)}</td><td class="text-muted">${escapeHtml(i.detail || "")}</td></tr>`).join("");
+    const cls = r.status === "ok" ? "text-bg-success" : r.status === "partial" ? "text-bg-warning text-dark" : "text-bg-danger";
+    const created = (r.items || []).filter((i) => i.action === "created").length;
+    const retired = (r.items || []).filter((i) => i.action === "retired").length;
+    return `<details class="mb-1" data-run="${escapeHtml(r.run_id)}"${honeyaiOpenRuns.has(r.run_id) ? " open" : ""}><summary><span class="badge ${cls}">${escapeHtml(r.status)}</span>
+        ${escapeHtml(r.started_at)} · ${escapeHtml(r.trigger)} · <code>${escapeHtml(r.generator || "-")}</code>
+        · ${created} create, ${retired} retrase</summary>
+        <div class="text-muted">Trenduri: ${escapeHtml((r.trends || []).join(", ") || "-")} · sursă: ${escapeHtml(r.trends_source || "-")} · ${escapeHtml(r.llm_detail || "")}</div>
+        <table class="table table-sm mb-2"><thead><tr><th>Acțiune</th><th>ID</th><th>Fișier</th><th>Trend</th><th>HoneyHealth</th><th>Detalii</th></tr></thead>
+        <tbody>${items}</tbody></table></details>`;
+  }).join("") || '<div class="text-muted">Nicio rulare încă.</div>';
+  panel.innerHTML = `
+    <div class="mb-2">Profil: <strong>${escapeHtml(p.company || "-")}</strong> · ${escapeHtml(p.domain || "-")}
+      · departamente: ${escapeHtml((p.departments || []).join(", "))}
+      · capcane HoneyAI active: <strong>${escapeHtml(status ? status.active_traps : 0)}</strong> / ${escapeHtml(status ? status.max_traps : "-")}
+      · rotire ~${Math.round(((status && status.replace_fraction) || 0) * 100)}% la fiecare rulare (cron: duminică 03:00)</div>
+    <div class="fw-semibold mt-2">Trenduri curente <span class="text-muted fw-normal">(sursă: ${escapeHtml((trends && trends.source) || "-")}, revizuit ${escapeHtml((trends && trends.reviewed) || "-")})</span></div>
+    <table class="table table-sm mb-2"><thead><tr><th>Trend</th><th>Sursa trendului</th><th class="text-center">Capcane</th><th class="text-center">Atingeri reale</th></tr></thead>
+      <tbody>${trendRows}</tbody></table>
+    <div class="fw-semibold">Capcane HoneyAI active</div>
+    <table class="table table-sm mb-2"><thead><tr><th>ID</th><th>Fișier</th><th>Eticheta trendului</th><th>Generator</th></tr></thead>
+      <tbody>${trapRows}</tbody></table>
+    <div class="fw-semibold">Jurnal de audit</div>${runList}
+    <div class="mt-1">Conținutul este 100% fictiv și verificat automat (fără date reale, fără cod executabil).</div>`;
+}
+
+async function loadHoneyAI() {
+  try {
+    const [status, trends, runs, docs] = await Promise.all([
+      api("/api/honeyai/status"),
+      api("/api/honeyai/trends"),
+      api("/api/honeyai/runs"),
+      api("/api/documents"),
+    ]);
+    renderHoneyAI(status, trends, runs, docs);
+  } catch (_) {
+    // backend vechi fără HoneyAI sau indisponibil: bannerul e gestionat în api()
+  }
+}
+
+async function handleHoneyAIRegenerateClick() {
+  const btn = document.getElementById("btn-honeyai-regenerate");
+  if (btn) btn.disabled = true;
+  honeyaiBusyUntil = Date.now() + 4000;
+  try {
+    await api("/api/honeyai/regenerate", { method: "POST" });
+  } catch (err) {
+    if (err.httpStatus !== 409) alert("Nu am putut porni HoneyAI: " + (err.message || err));
+  }
+  loadHoneyAI();
+}
+
 async function pollTick() {
   loadHealth();
   loadCoverage();
+  loadHoneyAI();
   try {
     const incidents = await api("/api/incidents");
     renderTimeline(incidents);
@@ -903,6 +1010,13 @@ function startPolling() {
   pollTimer = setInterval(pollTick, POLL_INTERVAL_MS);
 }
 
+document.addEventListener("toggle", (e) => {
+  const d = e.target;
+  if (d && d.matches && d.matches("details[data-run]")) {
+    if (d.open) honeyaiOpenRuns.add(d.dataset.run); else honeyaiOpenRuns.delete(d.dataset.run);
+  }
+}, true);
+
 document.addEventListener("DOMContentLoaded", () => {
   document
     .getElementById("btn-resolve")
@@ -910,6 +1024,9 @@ document.addEventListener("DOMContentLoaded", () => {
   document
     .getElementById("btn-health-test")
     ?.addEventListener("click", handleHealthTestClick);
+  document
+    .getElementById("btn-honeyai-regenerate")
+    ?.addEventListener("click", handleHoneyAIRegenerateClick);
   document
     .getElementById("btn-notify-test")
     ?.addEventListener("click", handleNotifyTestClick);

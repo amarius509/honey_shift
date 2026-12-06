@@ -10,3 +10,4 @@ watchdog
 # pentru rularea testelor (pytest tests/)
 pytest
 httpx
+Faker
