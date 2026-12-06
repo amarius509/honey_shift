@@ -72,7 +72,7 @@ def recommend(incident: dict, events: list, prior_incidents: dict) -> dict:
     priority = "high" if score >= HIGH_SCORE else ("medium" if score >= MEDIUM_SCORE else "low")
     reasons = []
     if score >= HIGH_SCORE:
-        reasons.append(f"Scor de risc {score}/100 (peste {HIGH_SCORE}: ridicat).")
+        reasons.append(f"Scor de risc {score}/100 ({HIGH_SCORE} sau mai mult: ridicat).")
     elif score >= MEDIUM_SCORE:
         reasons.append(f"Scor de risc {score}/100 (între {MEDIUM_SCORE} și {HIGH_SCORE - 1}: mediu).")
     else:
@@ -88,7 +88,8 @@ def recommend(incident: dict, events: list, prior_incidents: dict) -> dict:
     if not users:
         reasons.append("Utilizatorul este necunoscut (agentul rulează fără auditd): nu se poate recomanda blocarea unui cont.")
     for u in repeat:
-        reasons.append(f"Utilizatorul '{u}' mai apare în {prior_incidents[u]} alt(e) incident(e): recidivă.")
+        n = prior_incidents[u]
+        reasons.append(f"Utilizatorul '{u}' mai apare în {n} {'alt incident' if n == 1 else 'alte incidente'}: recidivă.")
 
     if score >= HIGH_SCORE and (tamper or transfer):
         action = "ISOLATE_HOST"
