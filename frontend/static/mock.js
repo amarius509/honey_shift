@@ -18,6 +18,23 @@ const MOCK_DB = {
       last_seen: "2026-12-05T12:30:10Z",
       event_count: 4,
       summary: "Possible unauthorized document access",
+      recommendation: {
+        action: "ISOLATE_HOST",
+        label: "Izolare stație",
+        priority: "high",
+        reasons: [
+          "Scor de risc 85/100 (70 sau mai mult: ridicat).",
+          "Fișierele au fost modificate, șterse sau mutate (FILE_MODIFIED), nu doar deschise.",
+          "Procese asociate cu transfer sau automatizare: python3.",
+          "Utilizatori identificați (auditd): devuser."
+        ],
+        steps: [
+          "După confirmarea unui om, deconectează stația de la rețea (nu o opri, ca să păstrezi dovezile).",
+          "Exportă raportul incidentului și verifică procesele și conexiunile active pe stație."
+        ],
+        requires_human_decision: true,
+        note: "Recomandare automată bazată pe reguli. Sistemul nu execută nicio acțiune: decizia aparține unui om."
+      },
       risk_factors: [
         { code: "EVENT_CORRELATION", description: "Incident nou: FILE_READ pe HS-001 (citire/modificare/ștergere): scor de pornire 70", points: 70, details: [] },
         { code: "SOAR_ANALYSIS", description: "Analiză SOAR (nivel high, scor SOAR 85): +15 față de scorul anterior", points: 15, details: ["+35p: Citire document-capcană (posibilă recunoaștere)", "+25p: Proces asociat cu automatizare sau exfiltrare ('python3')", "+15p: Accesare în afara orelor de program (ora 22:10)"] }
