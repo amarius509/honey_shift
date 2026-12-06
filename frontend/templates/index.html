@@ -58,6 +58,19 @@
         </div>
       </section>
     </div>
+
+    <!-- Istoric utilizator (GET /api/users/{username}/history) -->
+    <div id="user-history-section" class="row g-3 mt-1 d-none">
+      <section class="col-12">
+        <div class="card shadow-sm text-start">
+          <div class="card-header d-flex justify-content-between align-items-center">
+            <span class="fw-semibold">Istoric utilizator <code id="user-history-name"></code></span>
+            <button id="btn-close-history" type="button" class="btn btn-sm btn-outline-secondary">Închide</button>
+          </div>
+          <div id="user-history" class="card-body text-muted">Se încarcă...</div>
+        </div>
+      </section>
+    </div>
   </main>
 
   <script src="/static/bootstrap.bundle.min.js"></script>
