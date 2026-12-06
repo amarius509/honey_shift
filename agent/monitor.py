@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
-from agent import guard, selftest
+from agent import auditd, guard, selftest
 from agent.generator import HONEY_DIR, REGISTRY, load_registry
 
 AGENT_ID = os.environ.get("AGENT_ID", "AGENT-001")
@@ -51,10 +51,15 @@ class Handler(FileSystemEventHandler):
             doc_id = self.docs.get(path)
             if doc_id is None or guard.is_quiet(path):  # necunoscut sau citire proprie a agentului
                 return
+        # HoneyFusion: inotify știe CE s-a întâmplat, auditd (dacă e activ) știe CINE.
+        # Fără o înregistrare audit potrivită, câmpurile rămân null (nu inventăm nimic).
+        who = None if is_test else auditd.lookup(path)
         self.emit({
             "event_id": str(uuid.uuid4()), "document_id": doc_id, "agent_id": AGENT_ID,
-            "event_type": event_type, "source": "inotify", "timestamp": now_iso(),
-            "process_name": None, "username": None, "is_test": is_test, "test_id": test_id,
+            "event_type": event_type, "source": "inotify+auditd" if who else "inotify",
+            "timestamp": now_iso(),
+            "process_name": who.process if who else None, "username": who.user if who else None,
+            "is_test": is_test, "test_id": test_id,
         })
 
     def on_modified(self, e):
