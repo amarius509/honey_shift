@@ -1,5 +1,8 @@
-const USE_MOCK = true;
-const API_BASE_URL = "http://10.151.40.141:5000";
+// Mock activ DOAR cu ?mock=1 in URL (ex: http://127.0.0.1:5000/?mock=1) - fallback pentru demo fara backend.
+// Implicit dashboard-ul foloseste backend-ul real, de pe acelasi server care il serveste.
+const USE_MOCK = new URLSearchParams(window.location.search).has("mock");
+// Gol = aceeasi origine ca pagina. Pentru frontend servit separat: "http://<ip>:5000"
+const API_BASE_URL = "";
 
 const MOCK_DB = {
   health: {
@@ -120,6 +123,17 @@ async function mockApi(path, options = {}) {
 
   if (cleanPath === "/api/health" && method === "GET") {
     return { ...MOCK_DB.health, checked_at: new Date().toISOString() };
+  }
+
+  if (cleanPath === "/api/stats" && method === "GET") {
+    const open = MOCK_DB.incidents.filter((i) => i.status === "open").length;
+    return { total_documents: 0, total_events: MOCK_DB.events.filter((e) => !e.is_test).length,
+      open_incidents: open, resolved_incidents: MOCK_DB.incidents.length - open, online_agents: 1, total_agents: 1 };
+  }
+
+  if (cleanPath === "/api/agents" && method === "GET") {
+    return [{ agent_id: "AGENT-001", hostname: "mock-host", monitor_running: true, tracked_files: 0,
+      last_heartbeat: new Date().toISOString(), status: "ONLINE" }];
   }
 
   if (cleanPath === "/api/health/test" && method === "POST") {

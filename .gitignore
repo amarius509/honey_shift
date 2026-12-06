@@ -22,7 +22,6 @@ honeyfiles/
 # Logs
 *.log
 
-<<<<<<< HEAD
 # mypy
 .mypy_cache/
 .dmypy.json
@@ -75,8 +74,11 @@ __marimo__/
 
 *.db
 generated_files/
-=======
 # Operating systems
 .DS_Store
 Thumbs.db
->>>>>>> b0e06a49262acb19ffbbc716b2e042bac9220817
+
+# SQLite (WAL) si fisiere de lucru ale agentului
+*.db-wal
+*.db-shm
+*.db-journal

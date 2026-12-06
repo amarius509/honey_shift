@@ -614,7 +614,60 @@ async function handleHealthTestClick() {
   }
 }
 
+
+// ---------- HoneyHealth: GET /api/health + GET /api/stats + GET /api/agents (API_CONTRACT secțiunile 9-10) ----------
+function healthBadgeClass(value) {
+  const v = String(value || "").toUpperCase();
+  if (["VERIFIED", "ONLINE", "PASSED", "PRESENT"].includes(v)) return "text-bg-success";
+  if (["DEGRADED", "MISSING", "FAILED", "OFFLINE"].includes(v)) return "text-bg-danger";
+  if (["PENDING"].includes(v)) return "text-bg-info text-dark";
+  return "text-bg-secondary";
+}
+
+function healthBadge(value) {
+  return `<span class="badge ${healthBadgeClass(value)}">${escapeHtml(String(value || "-").toUpperCase())}</span>`;
+}
+
+function renderHealth(health, stats, agents) {
+  const panel = document.getElementById("health-panel");
+  const protEl = document.getElementById("health-protection");
+  if (!panel || !protEl) return;
+  protEl.className = `badge ${healthBadgeClass(health.protection_status)}`;
+  protEl.textContent = health.protection_status || "UNVERIFIED";
+  const docs = Array.isArray(health.documents) ? health.documents : [];
+  const agent = Array.isArray(agents) && agents.length ? agents[0] : null;
+  const docRows = docs.length
+    ? docs.map((d) => `<tr><td><code>${escapeHtml(d.document_id)}</code></td><td>${escapeHtml(d.filename)}</td>
+        <td>${healthBadge(d.availability)}</td><td>${healthBadge(d.integrity_status)}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="text-muted">Niciun document-capcană. Creează unul: POST /api/documents.</td></tr>`;
+  panel.innerHTML = `
+    <div class="d-flex flex-wrap gap-4 mb-2">
+      <div>Agent: ${healthBadge(health.agent_status)}${agent ? ` <span class="text-muted">${escapeHtml(agent.hostname)} · monitor ${agent.monitor_running ? "pornit" : "oprit"} · ${escapeHtml(agent.tracked_files)} fișiere</span>` : ""}</div>
+      <div>Ultimul self-test: ${healthBadge(health.last_test_status)}</div>
+      ${stats ? `<div>Documente: <strong>${escapeHtml(stats.total_documents)}</strong> · Evenimente reale: <strong>${escapeHtml(stats.total_events)}</strong> · Incidente deschise: <strong>${escapeHtml(stats.open_incidents)}</strong> · Rezolvate: <strong>${escapeHtml(stats.resolved_incidents)}</strong></div>` : ""}
+    </div>
+    <table class="table table-sm mb-1">
+      <thead><tr><th>ID</th><th>Fișier</th><th>Disponibilitate</th><th>Integritate (SHA-256)</th></tr></thead>
+      <tbody>${docRows}</tbody>
+    </table>
+    <div class="text-muted">Un agent ONLINE nu înseamnă protecție verificată: VERIFIED cere self-test reușit și documente verificate.</div>`;
+}
+
+async function loadHealth() {
+  try {
+    const [health, stats, agents] = await Promise.all([
+      api("/api/health"),
+      api("/api/stats").catch(() => null),
+      api("/api/agents").catch(() => null),
+    ]);
+    renderHealth(health, stats, agents);
+  } catch (_) {
+    // Bannerul „Backend indisponibil” este gestionat în api()
+  }
+}
+
 async function pollTick() {
+  loadHealth();
   try {
     const incidents = await api("/api/incidents");
     renderTimeline(incidents);

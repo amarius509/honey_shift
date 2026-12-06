@@ -7,3 +7,6 @@ pydantic
 python-docx
 reportlab
 watchdog
+# pentru rularea testelor (pytest tests/)
+pytest
+httpx

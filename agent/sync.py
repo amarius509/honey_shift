@@ -8,7 +8,7 @@ from agent import client
 from agent.generator import HONEY_DIR, REGISTRY
 
 log = logging.getLogger("honeyshare.sync")
-SYNC_SECONDS = 30
+SYNC_SECONDS = 10
 
 
 def sync_documents():

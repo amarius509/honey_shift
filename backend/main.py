@@ -9,6 +9,7 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException, Request, Query
 from fastapi.responses import JSONResponse, Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from generators import (
@@ -31,6 +32,10 @@ app.add_middleware(
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DB_PATH = os.path.join(BASE_DIR, "data", "honeyshare.db")
 HONEYFILES_DIR = os.path.join(BASE_DIR, "data", "honeyfiles")
+FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
+# URL public al backend-ului, scris in documentele docx/pdf (canary beacon). Pentru demo in retea:
+# export HONEYSHARE_PUBLIC_URL=http://<IP-ul-serverului>:5000
+PUBLIC_URL = os.environ.get("HONEYSHARE_PUBLIC_URL", "http://127.0.0.1:5000").rstrip("/")
 
 ALLOWED_EVENT_TYPES = {
     "FILE_OPENED",
@@ -247,7 +252,7 @@ def create_document(payload: DocumentCreateRequest):
         rel_path = f"data/honeyfiles/{filename}"
         abs_path = os.path.join(HONEYFILES_DIR, filename)
 
-    tracking_url = f"http://127.0.0.1:5000/track/{doc_id}"
+    tracking_url = f"{PUBLIC_URL}/track/{doc_id}"
 
     if ext == "csv":
         sha256 = generate_canary_csv(abs_path, doc_id, payload.department)
@@ -397,9 +402,11 @@ def submit_event(payload: SecurityEventRequest, request: Request):
         document_id=getattr(payload, "document_id", "UNKNOWN"),
         event_type=getattr(payload, "event_type", "FILE_READ"),
         agent_id=getattr(payload, "agent_id", "AGENT-001"),
-        source_ip=getattr(payload, "source_ip", None) or (request.client.host if request.client else "unknown"),
-        username=getattr(payload, "username", "unknown"),
-        process_name=getattr(payload, "process_name", "unknown"),
+        # IP-ul care trimite evenimentul este al AGENTULUI (nu al atacatorului): nu il folosim pentru blocare,
+        # altfel un scor mare ar bloca (429) agentul de pe alt calculator timp de 300s.
+        source_ip="unknown",
+        username=payload.username or "unknown",
+        process_name=payload.process_name or "unknown",
         timestamp=getattr(payload, "timestamp", None),
         existing_incident_id=res.get("incident_id"),
     )
@@ -812,6 +819,12 @@ def execute_soar_response(
 
     # 1. Evaluare acțiune (0 - 55p)
     action_weights = {
+        # tipurile din API_CONTRACT (cele emise de agent)
+        "FILE_OPENED": (20, "Deschidere document-capcană (posibilă recunoaștere)"),
+        "FILE_MODIFIED": (45, "Modificare document-capcană"),
+        "FILE_DELETED": (55, "Ștergere document-capcană (posibilă acoperire a urmelor)"),
+        "FILE_MOVED": (50, "Mutare/redenumire document-capcană (posibilă exfiltrare)"),
+        # denumiri mai vechi, păstrate pentru /api/risk/analyze
         "FILE_READ": (35, "Citire document-capcană (posibilă recunoaștere)"),
         "API_ACCESS": (20, "Accesare directă prin endpoint API"),
         "FILE_MODIFY": (45, "Tentativă de alterare/modificare a fișierului"),
@@ -909,7 +922,7 @@ def execute_soar_response(
         response_mode = "CONTAIN_AND_NEUTRALIZE"
         analysis_summary = (
             f"Pericol {threat_level.upper()}: Amenințare confirmată! "
-            "Sursa a fost izolată, iar documentul-capcană a fost neutralizat."
+            "Incident marcat pentru izolare; vezi recomandarea de răspuns (decizia aparține unui om)."
         )
 
         # 1. Izolare IP
@@ -919,24 +932,9 @@ def execute_soar_response(
         else:
             actions_taken.append(f"ISOLATED: Flagged session/user '{username}' (local IP exempted)")
 
-        # 2. Neutralizare document în DB + pe disk (protejat împotriva diferențelor de coloane)
-        try:
-            doc_row = conn.execute("SELECT * FROM documents WHERE document_id = ?", (document_id,)).fetchone()
-            conn.execute("UPDATE documents SET status = 'compromised' WHERE document_id = ?", (document_id,))
-            actions_taken.append(f"NEUTRALIZED: Document {document_id} status set to 'compromised'")
-
-            if doc_row:
-                doc_dict = dict(doc_row)
-                raw_path = doc_dict.get("path") or doc_dict.get("file_path")
-                if raw_path:
-                    for fp in [raw_path, os.path.join("..", raw_path)]:
-                        if os.path.exists(fp):
-                            with open(fp, "w", encoding="utf-8") as f:
-                                f.write(f"[NEUTRALIZED BY HONEYSHARE SOAR AT {ts_iso}] - ACCESS REVOKED\n")
-                            actions_taken.append(f"WIPED & POISONED: Replaced local decoy file '{fp}'")
-                            break
-        except Exception as e:
-            actions_taken.append(f"DB/File notice: {str(e)}")
+        # 2. Documentul-capcana NU este modificat/sters: ar strica verificarea de integritate (HoneyHealth)
+        #    si ar genera evenimente noi. Incidentul si recomandarea ramân dovada; decizia e a unui om.
+        actions_taken.append(f"FLAGGED: Document {document_id} marcat in incident (fisierul ramane neschimbat, pentru integritate)")
 
         # 3. Coadă comenzi agent
         AGENT_COMMANDS[agent_id].append({
@@ -980,7 +978,7 @@ def execute_soar_response(
                 threat_level,
                 ts_iso,
                 ts_iso,
-                f"[CONTAINED] {threat_level.upper()} threat on {document_id} via {ev} ({process_name}) - Auto-neutralized",
+                f"[CONTAINED] {threat_level.upper()} threat on {document_id} via {ev} ({process_name}) - marcat pentru izolare",
             ),
         )
         incident_id = cur.lastrowid
@@ -1028,4 +1026,15 @@ def fetch_agent_commands(agent_id: str):
     cmds = list(AGENT_COMMANDS.get(agent_id, []))
     AGENT_COMMANDS[agent_id].clear()
     return {"agent_id": agent_id, "commands": cmds}
-    trigger_wp_canary_beacon(document_id=document_id, request=request, source="canary_tracking_link")
+
+
+# ==========================================
+# FRONTEND (dashboard) servit de acelasi server: http://127.0.0.1:5000/
+# (declarat ultimul, ca sa nu acopere rutele /api/*)
+# ==========================================
+@app.get("/", include_in_schema=False)
+def dashboard():
+    return FileResponse(os.path.join(FRONTEND_DIR, "templates", "index.html"))
+
+
+app.mount("/static", StaticFiles(directory=os.path.join(FRONTEND_DIR, "static")), name="static")
