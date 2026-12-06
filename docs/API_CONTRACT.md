@@ -39,6 +39,8 @@ Timestamp format: ISO 8601 UTC
 | GET | /api/agents | List agents |
 | POST | /api/health/report | Submit health report |
 | GET | /api/health | Protection status |
+| GET | /api/notifications/status | Is Telegram alerting configured? (section 19) |
+| POST | /api/notifications/test | Send a clearly marked TEST alert to Telegram (section 19) |
 | GET | /api/health/coverage | Coverage proof: detection demonstrated by HoneyHealth (section 17) |
 | POST | /api/health/test | Start protection test |
 | GET | /api/health/test/pending | Retrieve pending tests |
@@ -595,3 +597,34 @@ weekend and watchlist recurrence raise the score but have no ATT&CK technique, s
 The exported report (section 11.2) has a new section "2.1 Tehnici MITRE ATT&CK (orientativ)" (other sections keep their numbers).
 Limits: the labels depend on the same event sources as the rest of the product (inotify does not see every read; user,
 process and IP exist only with auditd), so a missing label does not mean the behaviour did not happen.
+
+## 19. Telegram alerts (extension, backward compatible)
+
+Optional and additive. Without configuration nothing changes: no request leaves the backend and every existing
+endpoint behaves exactly as before. No existing field is changed.
+
+Configuration (environment or the local `.env`, never committed; see `.env.example`):
+`TELEGRAM_BOT_TOKEN` (from @BotFather) and `TELEGRAM_CHAT_ID`. The token is a secret: it is never logged and never returned by the API.
+
+When an alert is sent (after the incident score is final, in a background task with a 3 s timeout):
+- only for REAL events (`POST /api/events` with `is_test: false`, and the canary beacon `GET /track/{document_id}`);
+  self-test events (`is_test: true`) and duplicate `event_id`s never alert;
+- once for a new incident, and once more if its severity rises (low -> medium -> high). Further events of the
+  same incident do not alert (alert-fatigue control). The state is in memory: after a backend restart an open incident may alert again;
+- a Telegram failure (offline, bad token) is only logged: the event is still stored and `201` is still returned.
+
+Message content (plain text, metadata only, never file content): incident id, severity and score, `document_id`,
+`event_type`, `source`, `username`, `process_name`, `source_ip` and the dashboard URL (`HONEYSHARE_PUBLIC_URL`).
+
+GET /api/notifications/status
+
+{ "telegram_configured": true }
+
+POST /api/notifications/test      (no body)
+
+Sends a message that says it is a TEST and not a real incident. It creates no event and no incident.
+
+{ "status": "sent", "is_test": true }     // sent | not_configured | failed | rate_limited (min 5 s between tests)
+
+Limits (stated openly): delivery depends on Internet access to `api.telegram.org` and on Telegram; the dashboard stays
+the source of truth. Whether the phone vibrates depends on the phone's notification settings.

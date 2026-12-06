@@ -6,12 +6,13 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Request, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Query
 from fastapi.responses import JSONResponse, Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import notifier
 import source_ip as sip
 from generators import (
     generate_canary_csv,
@@ -396,7 +397,7 @@ def process_security_event(conn: sqlite3.Connection, ev: dict):
 
 
 @app.post("/api/events", status_code=201)
-def submit_event(payload: SecurityEventRequest, request: Request):
+def submit_event(payload: SecurityEventRequest, request: Request, background: BackgroundTasks):
     if payload.event_type not in ALLOWED_EVENT_TYPES:
         raise HTTPException(
             status_code=400,
@@ -425,6 +426,8 @@ def submit_event(payload: SecurityEventRequest, request: Request):
         existing_incident_id=res.get("incident_id"),
     )
     risk_explain.record_soar(get_db, soar_report)
+    # Alerta Telegram (optionala) dupa ce scorul incidentului e final; ruleaza in fundal, nu blocheaza raspunsul
+    background.add_task(notifier.notify_incident, get_db, res.get("incident_id"), payload.model_dump(), PUBLIC_URL + "/")
     return res
 
 
@@ -445,7 +448,7 @@ def list_events():
 # BONUS: CANARY BEACON TRACKING PIXEL (DOCX/PDF)
 # ==========================================
 @app.get("/track/{document_id}")
-def track_canary_beacon(document_id: str, request: Request):
+def track_canary_beacon(document_id: str, request: Request, background: BackgroundTasks):
     conn = get_db()
     doc = conn.execute("SELECT * FROM documents WHERE document_id = ?", (document_id,)).fetchone()
     agent_id = doc["agent_id"] if doc else "AGENT-001"
@@ -467,6 +470,8 @@ def track_canary_beacon(document_id: str, request: Request):
     res = process_security_event(conn, ev)
     conn.close()
     risk_explain.record_correlation(get_db, res.get("incident_id"), ev["event_type"], document_id)
+    if res.get("status") != "duplicate_ignored":
+        background.add_task(notifier.notify_incident, get_db, res.get("incident_id"), ev, PUBLIC_URL + "/")
     return Response(content=TRANSPARENT_GIF, media_type="image/gif")
 
 
@@ -650,6 +655,20 @@ def get_pending_tests(agent_id: str = Query(...)):
     conn.commit()
     conn.close()
     return valid_pending
+
+
+# ==========================================
+# ALERTE TELEGRAM (optional, vezi backend/notifier.py si API_CONTRACT sectiunea 18)
+# ==========================================
+@app.get("/api/notifications/status")
+def notifications_status():
+    return {"telegram_configured": notifier.is_configured()}
+
+
+@app.post("/api/notifications/test")
+def notifications_test():
+    result = notifier.send_test_alert(PUBLIC_URL + "/")
+    return {"status": result, "is_test": True}
 
 
 @app.get("/api/incidents")

@@ -686,6 +686,29 @@ async function handleResolveClick() {
   }
 }
 
+async function handleNotifyTestClick() {
+  const btn = document.getElementById("btn-notify-test");
+  if (btn) btn.disabled = true;
+  const texts = {
+    sent: "Alertă de test trimisă pe Telegram",
+    not_configured: "Telegram nu e configurat (vezi .env)",
+    failed: "Trimiterea pe Telegram a eșuat",
+    rate_limited: "Prea repede, așteaptă câteva secunde",
+  };
+  try {
+    const res = await api("/api/notifications/test", { method: "POST" });
+    lastHealthLabel = texts[res?.status] || `Telegram: ${res?.status}`;
+    healthFeedbackUntil = Date.now() + 5000;
+    renderConnectionStatus(true);
+  } catch (_) {
+    lastHealthLabel = "Alerta de test nu e disponibilă";
+    healthFeedbackUntil = Date.now() + 5000;
+    renderConnectionStatus(true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function handleHealthTestClick() {
   const btn = document.getElementById("btn-health-test");
   if (btn) btn.disabled = true;
@@ -887,6 +910,9 @@ document.addEventListener("DOMContentLoaded", () => {
   document
     .getElementById("btn-health-test")
     ?.addEventListener("click", handleHealthTestClick);
+  document
+    .getElementById("btn-notify-test")
+    ?.addEventListener("click", handleNotifyTestClick);
   document
     .getElementById("btn-export-md")
     ?.addEventListener("click", () => handleExportClick("md"));

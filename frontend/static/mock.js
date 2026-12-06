@@ -192,6 +192,10 @@ async function mockApi(path, options = {}) {
     };
   }
 
+  if (cleanPath === "/api/notifications/test" && method === "POST") {
+    return { status: "not_configured", is_test: true }; // MOCK
+  }
+
   if (cleanPath === "/api/stats" && method === "GET") {
     const open = MOCK_DB.incidents.filter((i) => i.status === "open").length;
     return { total_documents: 0, total_events: MOCK_DB.events.filter((e) => !e.is_test).length,
