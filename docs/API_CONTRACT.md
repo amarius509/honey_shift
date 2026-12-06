@@ -45,6 +45,7 @@ Timestamp format: ISO 8601 UTC
 | GET | /api/incidents/{id} | Incident details |
 | POST | /api/incidents/{id}/resolve | Resolve incident |
 | GET | /api/stats | Dashboard statistics |
+| GET | /api/users/{username}/history | User history: events, incidents, cumulative score |
 
 ## 5. Document object
 
@@ -263,3 +264,46 @@ the frontend must display a connection error.
 - AI analysis is optional.
 - Do not invent missing security evidence.
 - A heartbeat alone does not verify detection.
+
+## 15. User history (extension, backward compatible)
+
+GET /api/users/{username}/history?limit=100
+
+Shows who touched the honeyfiles and what else that user did. `username` matches the `username`
+field of stored events (filled by the agent through auditd on Linux; for canary beacons it is the
+client IP). Test events (`is_test: true`) are excluded. `limit` caps the `events` array
+(default 100, min 1, max 500, newest first, like GET /api/events).
+
+Response (HTTP 200):
+
+{
+    "username": "kali",
+    "event_count": 2,
+    "incident_count": 1,
+    "first_seen": "2026-12-06T10:00:00Z",
+    "last_seen": "2026-12-06T10:00:05Z",
+    "documents": ["HS-001", "HS-002"],
+    "processes": ["cat", "python3"],
+    "cumulative_score": 57,
+    "severity": "medium",
+    "score_breakdown": [
+        {"code": "FILE_OPENED", "description": "...", "points": 10},
+        {"code": "FILE_MODIFIED", "description": "...", "points": 25}
+    ],
+    "incidents": [ { "incident_id": 1, "risk_score": 70, "status": "open", "...": "incident object" } ],
+    "events": [ { "event_id": "...", "event_type": "FILE_MODIFIED", "...": "event object" } ]
+}
+
+Unknown user (no non-test events with that username): HTTP 404 with the standard error object.
+
+`cumulative_score` (0-100) is deterministic and explainable: the sum of `score_breakdown[].points`, capped at 100.
+- +10 / +15 / +25 / +25 / +35 once for each event type seen: FILE_OPENED / FILE_READ / FILE_MODIFIED / FILE_MOVED / FILE_DELETED
+- +2 for every event after the first (max +20) - code REPEATED_ACTIVITY
+- +10 for every different document after the first (max +20) - code MULTIPLE_DOCUMENTS
+- +10 for every open incident linked to the user (max +20) - code OPEN_INCIDENTS
+
+`severity`: high when score >= 70, medium when >= 40, otherwise low (same thresholds as incidents).
+This score is about a user across incidents; it does not replace `risk_score` of an incident.
+
+Agent note (HoneyFusion): when auditd is available, events carry `process_name`, `username` and
+`source: "inotify+auditd"`. Without auditd these stay null and `source` stays "inotify".
