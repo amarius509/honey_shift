@@ -689,8 +689,103 @@ async function loadHealth() {
   }
 }
 
+// ---------- Coverage proof: GET /api/health/coverage (API_CONTRACT secțiunea 17) ----------
+const COVERAGE_STATUS_TEXT = {
+  proven: ["text-bg-success", "DOVEDIT"],
+  partial: ["text-bg-warning text-dark", "PARȚIAL"],
+  stale: ["text-bg-warning text-dark", "EXPIRAT"],
+  failed: ["text-bg-danger", "PICAT"],
+  unproven: ["text-bg-secondary", "NEDOVEDIT"],
+  observed: ["text-bg-info text-dark", "OBSERVAT"],
+};
+
+function coverageStatusBadge(status) {
+  const [cls, text] = COVERAGE_STATUS_TEXT[status] || ["text-bg-secondary", String(status || "-").toUpperCase()];
+  return `<span class="badge ${cls}">${escapeHtml(text)}</span>`;
+}
+
+function formatProofTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? escapeHtml(iso) : d.toLocaleString("ro-RO");
+}
+
+function formatAge(seconds) {
+  if (seconds === null || seconds === undefined) return "";
+  if (seconds < 90) return `acum ${seconds} s`;
+  if (seconds < 5400) return `acum ${Math.round(seconds / 60)} min`;
+  return `acum ${Math.round(seconds / 3600)} h`;
+}
+
+function renderCoverage(cov) {
+  const panel = document.getElementById("coverage-panel");
+  const pctEl = document.getElementById("coverage-percent");
+  const statusEl = document.getElementById("coverage-status");
+  if (!panel || !pctEl || !statusEl) return;
+  const pct = Number(cov.coverage_percent) || 0;
+  pctEl.className = `badge ${healthBadgeClass(cov.status)}`;
+  pctEl.textContent = `${pct}%`;
+  statusEl.className = `badge ${healthBadgeClass(cov.status)}`;
+  statusEl.textContent = cov.status || "UNVERIFIED";
+  const barClass = cov.status === "VERIFIED" ? "bg-success" : cov.status === "DEGRADED" ? "bg-danger" : "bg-secondary";
+  const checks = Array.isArray(cov.checks) ? cov.checks : [];
+  const checkRows = checks.map((c) => `<tr>
+      <td>${escapeHtml(c.label)}${c.required ? "" : ' <span class="text-muted">(opțional)</span>'}</td>
+      <td>${coverageStatusBadge(c.status)}</td>
+      <td>${c.proven_at ? `${escapeHtml(formatProofTime(c.proven_at))} <span class="text-muted">${escapeHtml(formatAge(c.age_seconds))}</span>` : "—"}</td>
+      <td class="text-muted">${escapeHtml(c.detail)}</td></tr>`).join("");
+  const missing = Array.isArray(cov.missing) ? cov.missing : [];
+  const missingHtml = missing.length
+    ? `<div class="alert alert-warning py-2 mb-2"><strong>Ce lipsește pentru 100%:</strong> ${missing.map((m) => escapeHtml(m.label)).join("; ")}.</div>`
+    : `<div class="alert alert-success py-2 mb-2">Toate verificările obligatorii sunt dovedite recent.</div>`;
+  const docs = cov.documents || {};
+  const history = Array.isArray(cov.test_history) ? cov.test_history : [];
+  const historyRows = history.length
+    ? history.map((t) => `<tr>
+        <td><code>${escapeHtml(String(t.test_id).slice(0, 8))}</code> <span class="badge text-bg-info text-dark">TEST</span></td>
+        <td>${healthBadge(t.status)}</td>
+        <td>${escapeHtml(formatProofTime(t.created_at))}</td>
+        <td>${(t.proven_event_types || []).map((x) => `<span class="badge text-bg-success">${escapeHtml(x)}</span>`).join(" ")}
+            ${(t.missing_event_types || []).map((x) => `<span class="badge text-bg-danger">${escapeHtml(x)}</span>`).join(" ")}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="text-muted">Niciun self-test încă. Apasă „Run Health Test”.</td></tr>`;
+  const ttlH = cov.proof_ttl_seconds >= 3600 ? `${Math.round(cov.proof_ttl_seconds / 3600)} h` : `${cov.proof_ttl_seconds} s`;
+  const limits = (cov.limitations || []).map((l) => `<li>${escapeHtml(l)}</li>`).join("");
+  panel.innerHTML = `
+    <div class="progress mb-2" style="height: 1.25rem;" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
+      <div class="progress-bar ${barClass}" style="width: ${pct}%">${pct}% acoperire dovedită</div>
+    </div>
+    <div class="d-flex flex-wrap gap-4 mb-2">
+      <div>Ultimul self-test: <strong>${escapeHtml(formatProofTime(cov.last_test_at))}</strong></div>
+      <div>Ultima dovadă de detecție: <strong>${escapeHtml(formatProofTime(cov.last_proof_at))}</strong></div>
+      <div>Documente verificate acum: <strong>${escapeHtml(docs.verified_now ?? 0)}/${escapeHtml(docs.total ?? 0)}</strong>
+        · în ultimele ${escapeHtml(ttlH)}: <strong>${escapeHtml(docs.verified_in_ttl ?? 0)}</strong></div>
+    </div>
+    ${missingHtml}
+    <table class="table table-sm mb-2">
+      <thead><tr><th>Verificare</th><th>Stare</th><th>Ultima dovadă</th><th>Detalii</th></tr></thead>
+      <tbody>${checkRows}</tbody>
+    </table>
+    <details class="mb-2"><summary>Istoric self-testuri (marcate TEST, separate de incidentele reale)</summary>
+      <table class="table table-sm mt-2 mb-0">
+        <thead><tr><th>Test</th><th>Rezultat</th><th>Pornit</th><th>Tipuri de detecție primite</th></tr></thead>
+        <tbody>${historyRows}</tbody>
+      </table>
+    </details>
+    <details><summary>Limite</summary><ul class="mb-0">${limits}</ul></details>`;
+}
+
+async function loadCoverage() {
+  try {
+    renderCoverage(await api("/api/health/coverage"));
+  } catch (_) {
+    const panel = document.getElementById("coverage-panel");
+    if (panel) panel.textContent = "Coverage proof indisponibil (backend vechi sau oprit).";
+  }
+}
+
 async function pollTick() {
   loadHealth();
+  loadCoverage();
   try {
     const incidents = await api("/api/incidents");
     renderTimeline(incidents);

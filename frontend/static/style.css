@@ -1,4 +1,4 @@
 /* Stiluri minime; restul vine din Bootstrap. (Vechiul stil placeholder centra textul si punea padding 80px.) */
 body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
-#timeline-list .list-group-item, #incident-details, #health-panel { text-align: left; }
+#timeline-list .list-group-item, #incident-details, #health-panel, #coverage-panel { text-align: left; }
 #timeline-list { max-height: 75vh; overflow-y: auto; }

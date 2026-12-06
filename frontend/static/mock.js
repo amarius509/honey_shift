@@ -128,6 +128,31 @@ async function mockApi(path, options = {}) {
     return { ...MOCK_DB.health, checked_at: new Date().toISOString() };
   }
 
+  // MOCK (marcat): forma raspunsului GET /api/health/coverage din API_CONTRACT sectiunea 17
+  if (cleanPath === "/api/health/coverage" && method === "GET") {
+    const t = new Date(Date.now() - 42000).toISOString();
+    const mk = (id, label, event_type) => ({ id, label, event_type, required: true, status: "proven", proven_at: t, age_seconds: 42, detail: "MOCK" });
+    return {
+      agent_id: "AGENT-001", status: "VERIFIED", coverage_percent: 100, proof_ttl_seconds: 86400,
+      last_test_at: t, last_proof_at: t,
+      checks: [
+        mk("heartbeat", "Agent online, monitor pornit (heartbeat)", null),
+        mk("detect_opened", "Detectare deschidere fișier", "FILE_OPENED"),
+        mk("detect_modified", "Detectare modificare fișier", "FILE_MODIFIED"),
+        mk("detect_moved", "Detectare mutare/redenumire fișier", "FILE_MOVED"),
+        mk("detect_deleted", "Detectare ștergere fișier", "FILE_DELETED"),
+        mk("integrity", "Integritate SHA-256 a documentelor-capcană", null),
+        { id: "attribution", label: "Atribuire utilizator/IP (auditd)", event_type: null, required: false,
+          status: "unproven", proven_at: null, age_seconds: null, detail: "MOCK" },
+      ],
+      missing: [],
+      documents: { total: 0, verified_now: 0, verified_in_ttl: 0, items: [] },
+      test_history: [{ test_id: "mock-test-0001", status: "passed", created_at: t, completed_at: t, is_test: true,
+        proven_event_types: ["FILE_OPENED", "FILE_MODIFIED", "FILE_MOVED", "FILE_DELETED"], missing_event_types: [] }],
+      limitations: ["MOCK: date fictive, fără backend."],
+    };
+  }
+
   if (cleanPath === "/api/stats" && method === "GET") {
     const open = MOCK_DB.incidents.filter((i) => i.status === "open").length;
     return { total_documents: 0, total_events: MOCK_DB.events.filter((e) => !e.is_test).length,

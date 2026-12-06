@@ -39,6 +39,7 @@ Timestamp format: ISO 8601 UTC
 | GET | /api/agents | List agents |
 | POST | /api/health/report | Submit health report |
 | GET | /api/health | Protection status |
+| GET | /api/health/coverage | Coverage proof: detection demonstrated by HoneyHealth (section 17) |
 | POST | /api/health/test | Start protection test |
 | GET | /api/health/test/pending | Retrieve pending tests |
 | GET | /api/incidents | List incidents |
@@ -451,3 +452,81 @@ Example event (SSH session from 192.168.1.50):
     "test_id": null,
     "source_ip": "192.168.1.50"
 }
+
+## 17. Coverage proof - "Detecție dovedită" (extension, backward compatible)
+
+New, read-only, additive endpoint. No existing endpoint, field or status changes meaning
+(`GET /api/health` and `protection_status` are untouched).
+
+GET /api/health/coverage            (optional query: `?agent_id=AGENT-001`; default = the agent with the newest heartbeat)
+
+Answers: "which parts of the detection chain has HoneyHealth *demonstrated* recently?". It only reads the database:
+it never creates events, incidents or tests. Self-test events keep `is_test: true` + `test_id` and never create incidents (section 10).
+
+Response:
+
+{
+    "agent_id": "AGENT-001",
+    "status": "VERIFIED",                 // VERIFIED | DEGRADED | UNVERIFIED
+    "coverage_percent": 100,              // 0-100, see "Score"
+    "proof_ttl_seconds": 86400,           // how long a detection proof stays valid (env HONEYSHARE_PROOF_TTL_SECONDS)
+    "last_test_at": "2026-12-06T10:00:00Z",   // creation time of the newest self-test, or null
+    "last_proof_at": "2026-12-06T10:00:03Z",  // newest detection proof, or null
+    "checks": [
+        {
+            "id": "detect_opened",        // heartbeat | detect_opened | detect_modified | detect_moved | detect_deleted | integrity | attribution
+            "label": "Detectare deschidere fișier",
+            "event_type": "FILE_OPENED",  // null for heartbeat / integrity / attribution
+            "required": true,             // false = not part of coverage_percent
+            "status": "proven",           // proven | partial | stale | failed | unproven | observed
+            "proven_at": "2026-12-06T10:00:03Z",   // null if never proven
+            "age_seconds": 42,
+            "detail": "Demonstrat de self-testul 3f2a9c1e."
+        }
+    ],
+    "missing": [ { "id": "detect_moved", "label": "...", "status": "failed", "reason": "..." } ],
+    "documents": {
+        "total": 3,
+        "verified_now": 3,                // latest integrity report <= 60 s old, file present, hash matches
+        "verified_in_ttl": 3,             // had a good integrity report within proof_ttl_seconds
+        "items": [ { "document_id": "HS-001", "filename": "Employee_Salaries_HS-001.csv",
+                     "status": "verified",       // verified | stale | failed | unverified
+                     "verified_at": "2026-12-06T10:00:10Z", "verified_in_ttl": true } ]
+    },
+    "test_history": [                     // newest first, max 10
+        { "test_id": "uuid", "status": "passed", "created_at": "...", "completed_at": "...", "is_test": true,
+          "proven_event_types": ["FILE_OPENED", "FILE_MODIFIED", "FILE_MOVED", "FILE_DELETED"],
+          "missing_event_types": [] }
+    ],
+    "limitations": [ "..." ]
+}
+
+How a check becomes `proven`:
+- `heartbeat`: the agent's last heartbeat is <= 20 s old and `monitor_running` is true.
+- `detect_*`: the newest self-test event of that `event_type` (`is_test = true`) whose `test_id` belongs to a
+  self-test of the same agent that the backend confirmed (`status: passed`). A forged `is_test` event with an
+  unknown `test_id`, and any real (non-test) event, are NOT proof.
+- `integrity`: every document of the agent has a latest integrity report (`POST /api/health/report`) <= 60 s old
+  with `file_exists` and `integrity_ok` true.
+- `attribution` (user/IP through auditd): optional, not part of the percent. Only `observed` (a real event with
+  `auditd` in `source` and a username within the TTL) or `unproven`; there is no dedicated self-test for it.
+
+Other statuses: `stale` = proof older than `proof_ttl_seconds` (or integrity report older than 60 s);
+`failed` = a finished self-test (older than 40 s) did not produce that event type, the agent is offline / monitor
+stopped, or a document is missing / has a different hash; `partial` = integrity proven for only some documents;
+`unproven` = no evidence yet.
+
+Score: the 6 required checks weigh the same. `proven` = 1, `integrity` = fraction of verified documents, every other
+status = 0. `coverage_percent = round(100 * sum / 6)`.
+`status`: any `failed` or `stale` required check -> `DEGRADED`; else any `unproven` / `partial` -> `UNVERIFIED`;
+else `VERIFIED`. This is separate from `protection_status` of `GET /api/health`.
+
+Agent change (no new API fields): the self-test (section 10) now performs four real actions on dedicated fictional
+files in the honeyfiles folder - read `_selftest.txt` (FILE_OPENED), rewrite it (FILE_MODIFIED), rename it and back
+(FILE_MOVED), delete `_selftest_delete.txt` (FILE_DELETED). Each is detected by the real file monitor and sent with
+`is_test: true` and the same `test_id`. The first event is still FILE_OPENED, so the test is confirmed within the 30 s timeout as before.
+An agent that only sends FILE_OPENED keeps working: the other three checks become `failed` after its first finished test.
+
+Limits (stated openly): the self-test proves the monitor on the honeyfiles folder using a dedicated test file, not each
+document individually; inotify/watchdog does not see every read; integrity (SHA-256) detects content changes, not reads;
+auditd adds user/IP but has its own limits (docs/AUDITD.md).

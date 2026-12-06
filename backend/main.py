@@ -158,6 +158,10 @@ init_db()
 from user_history import create_router as create_user_history_router
 app.include_router(create_user_history_router(get_db))
 
+# Detectie dovedita: GET /api/health/coverage (cod separat in coverage_proof.py, doar citeste)
+from coverage_proof import create_router as create_coverage_router
+app.include_router(create_coverage_router(get_db))
+
 
 # --- Formatare erori conform Sectiunea 12 din API_CONTRACT ---
 @app.exception_handler(HTTPException)
