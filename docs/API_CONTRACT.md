@@ -43,6 +43,7 @@ Timestamp format: ISO 8601 UTC
 | GET | /api/health/test/pending | Retrieve pending tests |
 | GET | /api/incidents | List incidents |
 | GET | /api/incidents/{id} | Incident details |
+| GET | /api/incidents/{id}/report | Exportable incident report (Markdown or PDF) |
 | POST | /api/incidents/{id}/resolve | Resolve incident |
 | GET | /api/stats | Dashboard statistics |
 
@@ -254,6 +255,25 @@ Fields of a factor:
 - `details`: the individual SOAR factors that were computed for that evaluation (empty for other codes).
 
 Existing fields are unchanged. Clients that ignore `risk_factors` keep working.
+
+## 11.2 Exportable incident report (extension, backward compatible)
+
+GET /api/incidents/{id}/report?format=md
+GET /api/incidents/{id}/report?format=pdf
+
+`format` is `md` (default, `text/markdown; charset=utf-8`) or `pdf` (`application/pdf`).
+The response is a file download: `Content-Disposition: attachment; filename="honeyshare-incident-{id}.md|pdf"`.
+It is not JSON.
+
+The report contains only what the backend knows: summary (status, severity, risk score, first/last seen),
+the score explanation (`risk_factors`, section 11.1), the honeyfiles involved (filename, path, SHA-256 at
+creation), a chronological event timeline (user, process, source), how the events were detected and their
+limits, and a section left "to be completed" by a human analyst (impact, measures taken, probable cause).
+HoneyHealth test events are not included. Unknown values are shown as "-". The report is a starting
+point for documentation (for example NIS2 reporting), not an official notification.
+Text coming from events is escaped (Markdown and PDF).
+
+Errors (standard error object): 404 if the incident does not exist, 400 if `format` is not `md` or `pdf`.
 
 ## 12. API response conventions
 
