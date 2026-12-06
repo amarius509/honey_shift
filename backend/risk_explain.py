@@ -19,14 +19,18 @@ import json
 RISKY_EVENT_TYPES = {"FILE_READ", "FILE_MODIFIED", "FILE_DELETED"}  # aceeași regulă ca la crearea incidentului
 
 
+def _ensure_column(conn):
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(incidents)").fetchall()}
+    if "risk_factors" not in cols:
+        conn.execute("ALTER TABLE incidents ADD COLUMN risk_factors TEXT")
+        conn.commit()
+
+
 def ensure_schema(get_db):
     """Adaugă coloana `risk_factors` în baze de date mai vechi (idempotent)."""
     conn = get_db()
     try:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(incidents)").fetchall()}
-        if "risk_factors" not in cols:
-            conn.execute("ALTER TABLE incidents ADD COLUMN risk_factors TEXT")
-            conn.commit()
+        _ensure_column(conn)
     finally:
         conn.close()
 
@@ -61,6 +65,7 @@ def _record(get_db, incident_id, code, describe, details=None):
         return
     conn = get_db()
     try:
+        _ensure_column(conn)  # ieftin; acoperă și baze de date create după pornirea serverului
         row = conn.execute(
             "SELECT risk_score, risk_factors FROM incidents WHERE incident_id = ?", (incident_id,)
         ).fetchone()
