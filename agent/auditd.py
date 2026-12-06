@@ -11,10 +11,18 @@ Reguli:
 - Nu inventăm nimic: dacă nu găsim o înregistrare audit potrivită, câmpurile rămân null.
 - Citirile proprii ale agentului (hash SHA-256, self-test) sunt ignorate după PID.
 
+IP-ul sursă (adăugat ulterior): dacă accesul vine dintr-o sesiune SSH, auditd a notat la login
+(înregistrările USER_LOGIN / USER_START ale sshd) adresa clientului și numărul sesiunii (`ses`).
+Același `ses` apare în înregistrarea fișierului atins, deci îl legăm: `ses` -> IP. Dacă sesiunea a
+început înainte de pornirea agentului, căutăm înregistrarea în audit.log (istoric); ca ultimă
+variantă citim utmp prin `who` după terminal. Fără IP (acces local sau sesiune necunoscută) câmpul
+`source_ip` rămâne null. IP-ul NU se ghicește din procese (un `cat` s-a terminat până îl citim).
+
 Cerințe pe sistem (vezi agent/setup_auditd.sh): pachetul auditd instalat, regula
 `auditctl -w <HONEY_DIR> -p rwa -k honeyshare` încărcată, agentul pornit cu drept de citire
 pe /var/log/audit/audit.log (de obicei: sudo).
 """
+import ipaddress
 import logging
 import os
 import pwd
@@ -23,7 +31,7 @@ import shutil
 import subprocess
 import threading
 import time
-from collections import deque, namedtuple
+from collections import OrderedDict, deque, namedtuple
 
 log = logging.getLogger("honeyshare.auditd")
 
@@ -33,7 +41,9 @@ MATCH_WINDOW = 2.0   # secunde: cât de aproape în timp trebuie să fie înregi
 KEEP_SECONDS = 120   # cât ținem înregistrările în memorie
 UNSET_AUID = 4294967295  # auid „nesetat” (procese fără sesiune de login)
 
-Hit = namedtuple("Hit", "ts path user process pid")
+Hit = namedtuple("Hit", "ts path user process pid ses tty", defaults=(None, None))
+MAX_SESSIONS = 2000  # câte sesiuni (ses -> IP) ținem minte
+SESSION_TYPES = ("USER_LOGIN", "USER_START")
 
 _HEADER = re.compile(r"^type=(\w+) msg=audit\((\d+\.\d+):(\d+)\):\s*(.*)$")
 _FIELD = re.compile(r'(\w+)=("[^"]*"|\S*)')
@@ -61,6 +71,20 @@ def parse_record(line):
     rtype, ts, serial, rest = m.groups()
     fields = {k: _decode(k, v) for k, v in _FIELD.findall(rest)}
     return rtype, float(ts), serial, fields
+
+
+def valid_ip(value):
+    """Adresa IP normalizată (text) sau None. `?`, `-`, nume de gazdă și text arbitrar sunt respinse."""
+    if not value:
+        return None
+    try:
+        return str(ipaddress.ip_address(str(value).strip().strip("'")))
+    except ValueError:
+        return None
+
+
+def _valid_ses(value):
+    return bool(value) and value.isdigit() and int(value) != UNSET_AUID
 
 
 def _norm(path):
@@ -106,6 +130,8 @@ class AuditSource:
         self._hits = deque()
         self._lock = threading.Lock()
         self._groups = {}  # serial -> {"ts", "seen", "syscall", "cwd", "paths"}
+        self._sessions = OrderedDict()  # ses -> IP (sesiune remote) sau None (sesiune locală)
+        self._scanned = set()           # sesiuni pentru care am căutat deja în istoricul audit.log
         self._stop = threading.Event()
         self._thread = None
 
@@ -184,6 +210,9 @@ class AuditSource:
         if rtype == "EOE":
             self._finish(serial)
             return
+        if rtype in SESSION_TYPES:
+            self._note_session(fields)
+            return
         if rtype not in ("SYSCALL", "CWD", "PATH"):
             return
         g = self._groups.setdefault(serial, {"ts": ts, "seen": time.time(), "syscall": None, "cwd": None, "paths": []})
@@ -217,13 +246,79 @@ class AuditSource:
         if pid == self.own_pid:
             return  # citirile proprii ale agentului nu sunt alerte
         user, proc = _username(sc), _process(sc)
+        ses, tty = sc.get("ses"), sc.get("tty")
         with self._lock:
             for name in g["paths"]:
                 path = name if os.path.isabs(name) else os.path.join(g["cwd"] or "", name)
-                self._hits.append(Hit(g["ts"], _norm(path), user, proc, pid))
+                self._hits.append(Hit(g["ts"], _norm(path), user, proc, pid, ses, tty))
             cutoff = time.time() - KEEP_SECONDS
             while self._hits and self._hits[0].ts < cutoff:
                 self._hits.popleft()
+
+    # ---------- IP sursă (sesiuni SSH) ----------
+    def _note_session(self, fields):
+        """USER_LOGIN / USER_START: leagă numărul sesiunii (`ses`) de adresa clientului (`addr`)."""
+        ses = fields.get("ses")
+        if not _valid_ses(ses) or fields.get("res", "").strip("'") != "success":
+            return
+        ip = valid_ip(fields.get("addr"))
+        with self._lock:
+            if ip:
+                self._sessions[ses] = ip
+                self._sessions.move_to_end(ses)
+            else:  # login local (addr=?) sau sudo/su în aceeași sesiune: nu suprascrie un IP deja știut
+                self._sessions.setdefault(ses, None)
+            while len(self._sessions) > MAX_SESSIONS:
+                self._sessions.popitem(last=False)
+
+    def _scan_history(self, ses):
+        """Sesiunea a început înainte de pornirea agentului: căutăm înregistrarea ei în audit.log (și .1)."""
+        self._scanned.add(ses)
+        needle = f"ses={ses} "
+        for path in (self.log_path + ".1", self.log_path):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if needle in line and ("type=USER_LOGIN" in line or "type=USER_START" in line):
+                            rec = parse_record(line)
+                            if rec:
+                                self._note_session(rec[3])
+            except OSError:
+                continue
+
+    @staticmethod
+    def _ip_from_utmp(tty):
+        """Ultima variantă: terminalul încă deschis apare în `who` cu adresa clientului, ex. (192.168.1.50)."""
+        if not tty or tty in ("(none)", "?") or not shutil.which("who"):
+            return None
+        line_name = re.sub(r"^pts(\d+)$", r"pts/\1", tty)
+        try:
+            out = subprocess.run(["who"], capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        for row in out.splitlines():
+            parts = row.split()
+            if len(parts) >= 2 and parts[1] == line_name:
+                m = re.search(r"\(([^()]+)\)\s*$", row)
+                return valid_ip(m.group(1)) if m else None
+        return None
+
+    def remote_ip(self, hit):
+        """IP-ul de unde s-a conectat utilizatorul care a făcut accesul `hit`, sau None (local/necunoscut)."""
+        if not self.active or hit is None:
+            return None
+        ses = hit.ses
+        if _valid_ses(ses):
+            with self._lock:
+                known = ses in self._sessions
+                ip = self._sessions.get(ses)
+            if not known and ses not in self._scanned:
+                self._scan_history(ses)
+                with self._lock:
+                    known, ip = ses in self._sessions, self._sessions.get(ses)
+            if known:
+                return ip
+        return self._ip_from_utmp(hit.tty)
 
     # ---------- interogare din monitor ----------
     def _find(self, path, now):
@@ -261,3 +356,7 @@ def start(enabled=True):
 
 def lookup(path):
     return _source.lookup(path)
+
+
+def remote_ip(hit):
+    return _source.remote_ip(hit)

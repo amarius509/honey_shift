@@ -44,6 +44,23 @@ Rezultat așteptat în terminalul 1 (JSON):
 `"event_type": "FILE_OPENED", "source": "inotify+auditd", "process_name": "cat", "username": "kali"`.
 Verificare independentă a auditd: `sudo ausearch -k honeyshare -i | tail -n 12`.
 
+## IP sursă (conexiuni SSH)
+Dacă cel care atinge honeyfile-ul s-a conectat prin SSH, agentul trimite și `source_ip` (adresa clientului).
+Cum: sshd scrie în audit.log la login înregistrări `USER_LOGIN` / `USER_START` cu `ses=<număr>` și `addr=<IP>`;
+înregistrarea fișierului atins are același `ses`, deci agentul leagă sesiunea de IP. Dacă sesiunea a început
+înainte de pornirea agentului, înregistrarea se caută în `audit.log` (și `audit.log.1`); ca ultimă variantă se citește `who`.
+Local (tastatură/VM) nu există IP: `source_ip` rămâne `null`, iar dashboard-ul scrie „local”.
+
+Test în Kali (agentul pornit cu `sudo`, vezi mai sus). De pe ALT calculator, în aceeași rețea cu VM-ul:
+```bash
+ssh kali@<ip-VM>                       # IP-ul VM-ului: `ip -4 addr` în Kali
+cat ~/honeyshare/data/honeyfiles/Employee_Salaries_HS-001.csv    # numele exact: ls ~/honeyshare/data/honeyfiles/
+```
+Verificare independentă în Kali: `sudo ausearch -m USER_START -i | tail -n 5` trebuie să arate `addr=<IP-ul calculatorului>`.
+Rezultat așteptat: `"source_ip": "<IP-ul calculatorului de pe care ai făcut ssh>"` în JSON-ul agentului
+și „IP sursă” în dashboard, în incident, în istoricul utilizatorului și în raportul exportat.
+(VM-ul VirtualBox trebuie să fie în mod *Bridged Adapter*, altfel calculatorul tău nu ajunge la el.)
+
 ## Limite reale (de spus onest la prezentare)
 - Nu detectăm „citirea” ca tip separat: inotify raportează `FILE_OPENED`. auditd doar adaugă *cine*.
 - Atribuirea se face după **cale + fereastră de 2 secunde**. Dacă două procese ating același fișier în
@@ -54,3 +71,6 @@ Verificare independentă a auditd: `sudo ausearch -k honeyshare -i | tail -n 12`
 - Accesele eșuate (`permission denied`) sunt ignorate: fișierul nu a fost accesat.
 - Agentul rulat cu `sudo` are drepturi mari: acceptabil pentru MVP/demo local, nu pentru producție.
 - Dacă regulile auditd sunt blocate (`-e 2`), regula nouă se încarcă doar după restart.
+- IP sursă: apare doar pentru sesiuni remote prezente în auditd (sshd). `su`/`sudo` păstrează sesiunea, deci IP-ul rămâne.
+  Un tunel, un NAT sau un jump-host arată IP-ul ultimului hop, nu neapărat al atacatorului real.
+  Dacă auditd nu rulează sau sesiunea nu e găsită, `source_ip` este `null` (nu se inventează).

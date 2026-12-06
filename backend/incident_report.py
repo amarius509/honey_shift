@@ -64,6 +64,7 @@ def collect_report_data(conn, incident_id: int):
         "agent": dict(agent) if agent else None,
         "users": sorted({e["username"] for e in events if e["username"]}),
         "processes": sorted({e["process_name"] for e in events if e["process_name"]}),
+        "source_ips": sorted({e["source_ip"] for e in events if e.get("source_ip")} | ({incident["source_ip"]} if incident.get("source_ip") else set())),
         "sources": sorted({e["source"] for e in events if e["source"]}),
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
@@ -103,6 +104,7 @@ def build_markdown(d: dict) -> str:
         f"| Agent | {md(inc.get('agent_id'))} |",
         f"| Utilizatori observați | {md(', '.join(d['users']) if d['users'] else None)} |",
         f"| Procese observate | {md(', '.join(d['processes']) if d['processes'] else None)} |",
+        f"| IP sursă | {md(', '.join(d['source_ips']) if d['source_ips'] else 'local / necunoscut')} |",
         "",
         "## 2. De ce acest scor",
         "",
@@ -133,9 +135,9 @@ def build_markdown(d: dict) -> str:
         lines.append("Niciun document asociat.")
     lines += ["", "## 5. Cronologie", ""]
     if d["events"]:
-        lines += ["| Moment (UTC) | Eveniment | Document | Utilizator | Proces | Sursă |", "| --- | --- | --- | --- | --- | --- |"]
+        lines += ["| Moment (UTC) | Eveniment | Document | Utilizator | IP sursă | Proces | Sursă |", "| --- | --- | --- | --- | --- | --- | --- |"]
         for e in d["events"]:
-            lines.append(f"| {md(e['timestamp'])} | {md(e['event_type'])} | {md(e['document_id'])} | {md(e.get('username'))} | {md(e.get('process_name'))} | {md(e.get('source'))} |")
+            lines.append(f"| {md(e['timestamp'])} | {md(e['event_type'])} | {md(e['document_id'])} | {md(e.get('username'))} | {md(e.get('source_ip') or 'local / necunoscut')} | {md(e.get('process_name'))} | {md(e.get('source'))} |")
     else:
         lines.append("Niciun eveniment real asociat.")
     lines += [
@@ -144,6 +146,7 @@ def build_markdown(d: dict) -> str:
         "",
         f"- Surse de evenimente: {md(', '.join(d['sources']) if d['sources'] else None)}.",
         "- `inotify` arată ce s-a întâmplat cu fișierul; utilizatorul și procesul apar doar când sursa include `auditd`. Un `-` înseamnă necunoscut, nu absent.",
+        "- `IP sursă` apare doar când accesul a venit dintr-o sesiune remote (SSH, aflat din auditd) sau prin pixelul canary dintr-un document deschis în altă parte; „local / necunoscut” înseamnă că nu se poate afla (acces local, fără auditd sau sesiune negăsită).",
         "- Un eveniment `FILE_OPENED` arată că fișierul a fost deschis, nu neapărat că i s-a citit conținutul.",
         "- Evenimentele de test HoneyHealth nu sunt incluse.",
     ]
@@ -232,6 +235,7 @@ def build_pdf(d: dict) -> bytes:
             ["Agent", inc.get("agent_id")],
             ["Utilizatori observați", ", ".join(d["users"]) or None],
             ["Procese observate", ", ".join(d["processes"]) or None],
+            ["IP sursă", ", ".join(d["source_ips"]) or "local / necunoscut"],
         ], [45 * mm, 125 * mm], header=False),
         Paragraph(t("2. De ce acest scor"), h2),
     ]
@@ -262,9 +266,9 @@ def build_pdf(d: dict) -> bytes:
     story.append(Paragraph(t("5. Cronologie"), h2))
     if d["events"]:
         story.append(table(
-            [["Moment (UTC)", "Eveniment", "Doc.", "Utilizator", "Proces", "Sursă"]]
-            + [[e["timestamp"], e["event_type"], e["document_id"], e.get("username"), e.get("process_name"), e.get("source")] for e in d["events"]],
-            [41 * mm, 27 * mm, 15 * mm, 22 * mm, 33 * mm, 32 * mm]))
+            [["Moment (UTC)", "Eveniment", "Doc.", "Utilizator", "IP sursă", "Proces", "Sursă"]]
+            + [[e["timestamp"], e["event_type"], e["document_id"], e.get("username"), e.get("source_ip") or "local / necunoscut", e.get("process_name"), e.get("source")] for e in d["events"]],
+            [34 * mm, 24 * mm, 13 * mm, 20 * mm, 26 * mm, 28 * mm, 25 * mm]))
     else:
         story.append(Paragraph(t("Niciun eveniment real asociat."), body))
 
@@ -272,7 +276,8 @@ def build_pdf(d: dict) -> bytes:
         Paragraph(t("6. Cum a fost detectat și limite"), h2),
         Paragraph(t(f"Surse de evenimente: {', '.join(d['sources']) or '-'}."), body),
         Paragraph(t("inotify arată ce s-a întâmplat cu fișierul; utilizatorul și procesul apar doar când sursa include auditd. "
-                    "Un '-' înseamnă necunoscut. FILE_OPENED arată că fișierul a fost deschis, nu neapărat că i s-a citit conținutul. "
+                    "Un '-' înseamnă necunoscut. IP sursă apare doar pentru sesiuni remote (SSH, din auditd) sau pixel canary; "
+                    "'local / necunoscut' = nu se poate afla. FILE_OPENED arată că fișierul a fost deschis, nu neapărat că i s-a citit conținutul. "
                     "Evenimentele de test HoneyHealth nu sunt incluse."), body),
         Paragraph(t("7. Evaluare și răspuns (de completat de analist)"), h2),
         Paragraph(t("Impact asupra datelor și serviciilor: de completat"), body),

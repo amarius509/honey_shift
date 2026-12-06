@@ -8,6 +8,7 @@ Fallback fără backend: <http://127.0.0.1:5000/?mock=1> (date fictive, marcat �
    (necesită agent ONLINE, self-test reușit și toate documentele verificate).
 2. **Detect** — pe mașina agentului: `cat data/honeyfiles/Employee_Salaries.csv`. În ~2 s apare un incident în timeline.
 3. **Understand** — deschide incidentul: evenimente, „De ce acest scor”, utilizator/proces (dacă auditd e activ), istoric utilizator.
+   *Bonus IP sursă:* de pe alt calculator `ssh kali@<ip-VM>` apoi `cat` pe un honeyfile: incidentul arată „IP sursă” (vezi `docs/AUDITD.md`).
 4. **Respond** — citește recomandarea (doar recomandă), exportă raportul `.md`/`.pdf`, apasă *Resolve*.
 5. **Integritate** — `echo x >> data/honeyfiles/Employee_Salaries.csv`: documentul devine FAILED, protecția DEGRADED.
 6. **Offline** — oprește agentul: după 20 s starea devine OFFLINE.

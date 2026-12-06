@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import source_ip as sip
 from generators import (
     generate_canary_csv,
     generate_canary_docx,
@@ -95,7 +96,8 @@ def init_db():
             username TEXT,
             is_test INTEGER DEFAULT 0,
             test_id TEXT,
-            incident_id INTEGER
+            incident_id INTEGER,
+            source_ip TEXT
         )
     """)
 
@@ -140,10 +142,12 @@ def init_db():
             first_seen TEXT NOT NULL,
             last_seen TEXT NOT NULL,
             event_count INTEGER NOT NULL,
-            summary TEXT NOT NULL
+            summary TEXT NOT NULL,
+            source_ip TEXT
         )
     """)
 
+    sip.ensure_columns(conn)  # baze de date mai vechi: adauga coloanele source_ip
     conn.commit()
     conn.close()
 
@@ -183,6 +187,8 @@ class SecurityEventRequest(BaseModel):
     username: Optional[str] = None
     is_test: bool = False
     test_id: Optional[str] = None
+    # OPTIONAL (aditiv): IP-ul de unde s-a conectat cel care a atins fisierul (ex. sesiune SSH). null = local/necunoscut.
+    source_ip: Optional[str] = None
 
 
 class HeartbeatRequest(BaseModel):
@@ -360,8 +366,8 @@ def process_security_event(conn: sqlite3.Connection, ev: dict):
         """
         INSERT INTO events (
             event_id, document_id, agent_id, event_type, source, timestamp,
-            process_name, username, is_test, test_id, incident_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            process_name, username, is_test, test_id, incident_id, source_ip
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             ev["event_id"],
@@ -375,6 +381,7 @@ def process_security_event(conn: sqlite3.Connection, ev: dict):
             1 if ev["is_test"] else 0,
             ev.get("test_id"),
             incident_id,
+            sip.normalize_ip(ev.get("source_ip")),
         ),
     )
     conn.commit()
@@ -448,6 +455,7 @@ def track_canary_beacon(document_id: str, request: Request):
         "username": client_ip,
         "is_test": False,
         "test_id": None,
+        "source_ip": client_ip,  # normalizat/validat la salvare (ex. "testclient" nu e IP -> null)
     }
     res = process_security_event(conn, ev)
     conn.close()
@@ -641,8 +649,9 @@ def get_pending_tests(agent_id: str = Query(...)):
 def list_incidents():
     conn = get_db()
     rows = conn.execute("SELECT * FROM incidents ORDER BY incident_id DESC").fetchall()
+    incidents = sip.attach_to_incidents(conn, [dict(r) for r in rows])
     conn.close()
-    return [risk_explain.attach(dict(r)) for r in rows]
+    return [risk_explain.attach(i) for i in incidents]
 
 
 @app.get("/api/incidents/{incident_id}")
@@ -666,6 +675,7 @@ def get_incident_details(incident_id: int):
         events.append(item)
 
     result = risk_explain.attach(dict(inc))
+    result["source_ips"] = sip.ips_of(events, inc["source_ip"])
     result["events"] = events
     result["recommendation"] = recommendation.build(get_db, result, events)
     return result
@@ -754,14 +764,15 @@ async def anti_bruteforce_middleware(request: Request, call_next):
             ts_iso = utc_now_iso()
             conn.execute(
                 """
-                INSERT INTO incidents (agent_id, risk_score, severity, status, first_seen, last_seen, event_count, summary)
-                VALUES (?, 85, 'high', 'open', ?, ?, 1, ?)
+                INSERT INTO incidents (agent_id, risk_score, severity, status, first_seen, last_seen, event_count, summary, source_ip)
+                VALUES (?, 85, 'high', 'open', ?, ?, 1, ?, ?)
                 """,
                 (
                     "BACKEND-GUARD",
                     ts_iso,
                     ts_iso,
                     f"Brute-force / API flood detected and blocked from IP {client_ip}",
+                    sip.normalize_ip(client_ip),
                 ),
             )
             conn.commit()
