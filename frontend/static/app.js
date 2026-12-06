@@ -196,6 +196,7 @@ function renderIncidentDetails(incident) {
     detailsEl.textContent =
       "Selectează un incident din timeline pentru a vedea detaliile.";
     resolveBtn.disabled = true;
+    setExportEnabled(false);
     return;
   }
 
@@ -257,6 +258,7 @@ function renderIncidentDetails(incident) {
   `;
 
   resolveBtn.disabled = incident.status === "resolved";
+  setExportEnabled(true);
 }
 
 // ---------- De ce acest scor: incident.risk_factors (API_CONTRACT secțiunea 11.1) ----------
@@ -454,6 +456,80 @@ function handleDocumentClick(event) {
   }
 }
 
+// ---------- Export raport incident: GET /api/incidents/{id}/report?format=md|pdf (API_CONTRACT 11.2) ----------
+function setExportEnabled(enabled) {
+  ["btn-export-md", "btn-export-pdf"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = !enabled;
+  });
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Doar pentru modul MOCK: raport Markdown minimal construit în browser (nu este raportul real din backend).
+function buildMockReport(incident) {
+  const events = Array.isArray(incident.events) ? incident.events : [];
+  const factors = Array.isArray(incident.risk_factors) ? incident.risk_factors : [];
+  return [
+    `# Raport incident #${incident.incident_id} (MOCK)`,
+    "",
+    "> Raport MOCK generat în browser, nu de backend.",
+    "",
+    `- Stare: ${incident.status}`,
+    `- Severitate: ${incident.severity}`,
+    `- Scor de risc: ${incident.risk_score}`,
+    "",
+    "## De ce acest scor",
+    ...factors.map((f) => `- ${f.points >= 0 ? "+" : ""}${f.points} ${f.description}`),
+    "",
+    "## Cronologie",
+    ...events.map((e) => `- ${e.timestamp} ${e.event_type} ${e.document_id} (${e.username || "-"} / ${e.process_name || "-"})`),
+    "",
+  ].join("\n");
+}
+
+async function handleExportClick(format) {
+  if (!selectedIncidentId) return;
+  const id = selectedIncidentId;
+  const isMock = typeof USE_MOCK !== "undefined" && USE_MOCK;
+  try {
+    if (isMock) {
+      if (format !== "md") {
+        alert("În modul MOCK este disponibil doar exportul .md. PDF-ul vine din backend-ul real.");
+        return;
+      }
+      downloadBlob(
+        new Blob([buildMockReport(selectedIncidentDetail || {})], { type: "text/markdown" }),
+        `honeyshare-incident-${id}-MOCK.md`,
+      );
+      return;
+    }
+    const response = await fetch(
+      getApiUrl(`/api/incidents/${encodeURIComponent(id)}/report?format=${format}`),
+    );
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    setBackendAvailable(true);
+    downloadBlob(await response.blob(), `honeyshare-incident-${id}.${format}`);
+  } catch (err) {
+    if (err.message.startsWith("HTTP")) {
+      alert(`Raportul nu a putut fi generat: ${err.message}`);
+    } else {
+      setBackendAvailable(false);
+    }
+  }
+}
+
 async function handleResolveClick() {
   if (!selectedIncidentId) return;
   const resolveBtn = document.getElementById("btn-resolve");
@@ -527,6 +603,12 @@ document.addEventListener("DOMContentLoaded", () => {
   document
     .getElementById("btn-health-test")
     ?.addEventListener("click", handleHealthTestClick);
+  document
+    .getElementById("btn-export-md")
+    ?.addEventListener("click", () => handleExportClick("md"));
+  document
+    .getElementById("btn-export-pdf")
+    ?.addEventListener("click", () => handleExportClick("pdf"));
   document
     .getElementById("btn-close-history")
     ?.addEventListener("click", closeUserHistory);
