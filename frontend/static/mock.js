@@ -4,6 +4,21 @@ const USE_MOCK = new URLSearchParams(window.location.search).has("mock");
 // Gol = aceeasi origine ca pagina. Pentru frontend servit separat: "http://<ip>:5000"
 const API_BASE_URL = "";
 
+// MOCK: aceeasi forma ca `incident.mitre` din backend (API_CONTRACT sectiunea 18), doar pentru ?mock=1
+const MOCK_MITRE_CATALOG = {
+  T1083: ["File and Directory Discovery", "Discovery", "TA0007"],
+  T1005: ["Data from Local System", "Collection", "TA0009"],
+  "T1059.006": ["Command and Scripting Interpreter: Python", "Execution", "TA0002"],
+  "T1565.001": ["Data Manipulation: Stored Data Manipulation", "Impact", "TA0040"],
+  "T1021.004": ["Remote Services: SSH", "Lateral Movement", "TA0008"]
+};
+function mockMitreRef(id, evidence) {
+  const [name, tactic, tacticId] = MOCK_MITRE_CATALOG[id];
+  const ref = { id, name, tactic, tactic_id: tacticId, url: "https://attack.mitre.org/techniques/" + id.replace(".", "/") + "/" };
+  if (evidence) ref.evidence = evidence;
+  return ref;
+}
+
 const MOCK_DB = {
   health: {
     agent_status: "ONLINE",
@@ -43,6 +58,30 @@ const MOCK_DB = {
         { code: "EVENT_CORRELATION", description: "Incident nou: FILE_READ pe HS-001 (citire/modificare/ștergere): scor de pornire 70", points: 70, details: [] },
         { code: "SOAR_ANALYSIS", description: "Analiză SOAR (nivel high, scor SOAR 85): +15 față de scorul anterior", points: 15, details: ["+35p: Citire document-capcană (posibilă recunoaștere)", "+25p: Proces asociat cu automatizare sau exfiltrare ('python3')", "+15p: Accesare în afara orelor de program (ora 22:10)"] }
       ],
+      mitre: {
+        indicative: true,
+        note: "Mapare orientativă MITRE ATT&CK (MOCK): arată cu ce tehnici seamănă comportamentul observat, nu dovedește un atac.",
+        techniques: [
+          mockMitreRef("T1059.006", ["proces 'python3'"]),
+          mockMitreRef("T1083", ["FILE_READ pe HS-001"]),
+          mockMitreRef("T1021.004", ["sesiune SSH de la 192.168.1.50 (auditd)"]),
+          mockMitreRef("T1005", ["FILE_READ pe HS-001"]),
+          mockMitreRef("T1565.001", ["FILE_MODIFIED pe HS-002"])
+        ],
+        attack_chain: [
+          { tactic: "Execution", tactic_id: "TA0002", url: "https://attack.mitre.org/tactics/TA0002/", technique_ids: ["T1059.006"] },
+          { tactic: "Discovery", tactic_id: "TA0007", url: "https://attack.mitre.org/tactics/TA0007/", technique_ids: ["T1083"] },
+          { tactic: "Lateral Movement", tactic_id: "TA0008", url: "https://attack.mitre.org/tactics/TA0008/", technique_ids: ["T1021.004"] },
+          { tactic: "Collection", tactic_id: "TA0009", url: "https://attack.mitre.org/tactics/TA0009/", technique_ids: ["T1005"] },
+          { tactic: "Impact", tactic_id: "TA0040", url: "https://attack.mitre.org/tactics/TA0040/", technique_ids: ["T1565.001"] }
+        ],
+        chain_summary: "Execution → Discovery → Lateral Movement → Collection → Impact",
+        factors: [
+          { index: 0, code: "EVENT_CORRELATION", techniques: [mockMitreRef("T1083"), mockMitreRef("T1005")], details: [] },
+          { index: 1, code: "SOAR_ANALYSIS", techniques: [mockMitreRef("T1083"), mockMitreRef("T1005"), mockMitreRef("T1059.006")],
+            details: [[mockMitreRef("T1083"), mockMitreRef("T1005")], [mockMitreRef("T1059.006")], []] }
+        ]
+      },
       events: [
         {
           event_id: "evt-001",

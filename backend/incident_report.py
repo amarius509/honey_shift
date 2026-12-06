@@ -19,6 +19,7 @@ from xml.sax.saxutils import escape as xml_escape
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
+import mitre_attack
 import recommendation
 
 try:  # explicația scorului există doar dacă modulul risk_explain este în backend
@@ -59,6 +60,7 @@ def collect_report_data(conn, incident_id: int):
     return {
         "incident": incident,
         "recommendation": recommendation.for_incident(conn, incident, events),
+        "mitre": mitre_attack.build(incident, events),
         "events": events,
         "documents": documents,
         "agent": dict(agent) if agent else None,
@@ -79,6 +81,18 @@ def md(value) -> str:
     for ch in ("\\", "|", "`", "<", ">", "*", "[", "]"):
         text = text.replace(ch, "\\" + ch)
     return text
+
+
+def mitre_markdown(m: dict) -> list:
+    """Secțiunea 2.1 (MITRE ATT&CK, orientativ). Numerotarea 2.1 păstrează restul secțiunilor neschimbate."""
+    lines = ["", "## 2.1 Tehnici MITRE ATT&CK (orientativ)", "", f"_{md(m['note'])}_", ""]
+    if not m["techniques"]:
+        return lines + ["Nicio tehnică asociată evenimentelor acestui incident."]
+    lines += ["| Tehnică | Nume | Tactică | Dovezi |", "| --- | --- | --- | --- |"]
+    for t in m["techniques"]:
+        lines.append(f"| [{t['id']}]({t['url']}) | {md(t['name'])} | {md(t['tactic'])} | {md('; '.join(t['evidence']) or None)} |")
+    lines += ["", f"Lanț de atac (orientativ): {md(m['chain_summary'])}"]
+    return lines
 
 
 def build_markdown(d: dict) -> str:
@@ -115,6 +129,7 @@ def build_markdown(d: dict) -> str:
             lines.append(f"  - {md(detail)}")
     if not inc["risk_factors"]:
         lines.append("Explicația scorului nu este disponibilă.")
+    lines += mitre_markdown(d["mitre"])
     rec = d["recommendation"]
     lines += [
         "",
@@ -245,6 +260,18 @@ def build_pdf(d: dict) -> bytes:
             story.append(Paragraph("&nbsp;&nbsp;&nbsp;&nbsp;- " + t(detail), small))
     if not inc["risk_factors"]:
         story.append(Paragraph(t("Explicația scorului nu este disponibilă."), body))
+
+    mitre = d["mitre"]
+    story.append(Paragraph(t("2.1 Tehnici MITRE ATT&CK (orientativ)"), h2))
+    story.append(Paragraph(t(mitre["note"]), small))
+    if mitre["techniques"]:
+        story.append(table(
+            [["Tehnică", "Nume", "Tactică", "Dovezi"]]
+            + [[x["id"], x["name"], x["tactic"], "; ".join(x["evidence"])] for x in mitre["techniques"]],
+            [20 * mm, 55 * mm, 30 * mm, 65 * mm]))
+        story.append(Paragraph(t(f"Lanț de atac (orientativ): {mitre['chain_summary']}"), body))
+    else:
+        story.append(Paragraph(t("Nicio tehnică asociată evenimentelor acestui incident."), body))
 
     rec = d["recommendation"]
     story.append(Paragraph(t("3. Recomandare de răspuns"), h2))

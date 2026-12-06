@@ -255,6 +255,7 @@ function renderIncidentDetails(incident) {
     </dl>
     ${renderRecommendation(incident)}
     ${renderRiskFactors(incident)}
+    ${renderMitre(incident)}
     <div class="p-3 bg-light border rounded">
       <div class="fw-semibold mb-1">Evenimente asociate</div>
       ${eventsHtml}
@@ -300,23 +301,93 @@ function renderRecommendation(incident) {
     </div>`;
 }
 
+// ---------- Etichete MITRE ATT&CK: incident.mitre (API_CONTRACT secțiunea 18) ----------
+// Mapare ORIENTATIVĂ: arată cu ce tehnici seamănă comportamentul, nu dovedește un atac. Backend-ul trimite și
+// `mitre.factors[i]`, aliniat după index cu `risk_factors[i]` (risk_factors rămâne neschimbat).
+function mitreUrl(value) {
+  // linkurile vin din API: acceptăm doar attack.mitre.org (nu javascript:, nu alt domeniu)
+  return typeof value === "string" && value.startsWith("https://attack.mitre.org/") ? value : null;
+}
+
+function renderMitreBadge(t) {
+  if (!t || !t.id) return "";
+  const title = `${t.tactic || "?"}: ${t.name || t.id} (orientativ, MITRE ATT&CK)`;
+  const href = mitreUrl(t.url);
+  const cls = "badge text-bg-secondary fw-normal text-decoration-none me-1";
+  return href
+    ? `<a class="${cls}" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(title)}">${escapeHtml(t.id)}</a>`
+    : `<span class="${cls}" title="${escapeHtml(title)}">${escapeHtml(t.id)}</span>`;
+}
+
+function renderMitreBadges(list) {
+  return Array.isArray(list) && list.length > 0
+    ? `<div class="mt-1">${list.map(renderMitreBadge).join("")}</div>`
+    : "";
+}
+
+function renderMitre(incident) {
+  const m = incident.mitre;
+  if (!m || !Array.isArray(m.techniques)) {
+    return `<div class="p-3 mb-3 border rounded text-muted small">Etichetele MITRE ATT&amp;CK nu sunt disponibile (backend fără mitre).</div>`;
+  }
+  if (m.techniques.length === 0) {
+    return `<div class="p-3 mb-3 border rounded text-muted small">MITRE ATT&amp;CK: nicio tehnică asociată evenimentelor acestui incident.</div>`;
+  }
+  const chain = (Array.isArray(m.attack_chain) ? m.attack_chain : [])
+    .map((c) => {
+      const href = mitreUrl(c.url);
+      const name = escapeHtml(c.tactic || c.tactic_id || "?");
+      const label = href
+        ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="text-reset">${name}</a>`
+        : name;
+      return `<span class="badge text-bg-dark fw-normal">${label}</span>`;
+    })
+    .join(`<span class="text-muted mx-1">→</span>`);
+  const rows = m.techniques
+    .map(
+      (t) => `<tr>
+        <td class="text-nowrap">${renderMitreBadge(t)}</td>
+        <td>${escapeHtml(t.name || "")}<div class="text-muted">${escapeHtml(t.tactic || "")}</div></td>
+        <td class="text-muted">${(Array.isArray(t.evidence) ? t.evidence : []).map(escapeHtml).join("<br>") || "-"}</td>
+      </tr>`,
+    )
+    .join("");
+  return `
+    <div class="p-3 mb-3 border rounded text-start">
+      <div class="fw-semibold mb-1">MITRE ATT&amp;CK <span class="badge text-bg-warning text-dark fw-normal">orientativ</span></div>
+      <div class="small text-muted fst-italic mb-2">${escapeHtml(m.note || "Mapare orientativă: nu dovedește un atac.")}</div>
+      <div class="small mb-2"><span class="fw-semibold">Lanț de atac:</span> ${chain}</div>
+      <div class="table-responsive">
+        <table class="table table-sm small mb-0">
+          <thead><tr><th>Tehnică</th><th>Nume / tactică</th><th>Dovezi</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
 // ---------- De ce acest scor: incident.risk_factors (API_CONTRACT secțiunea 11.1) ----------
 function renderRiskFactors(incident) {
   const factors = Array.isArray(incident.risk_factors) ? incident.risk_factors : null;
   if (!factors || factors.length === 0) {
     return `<div class="p-3 mb-3 border rounded text-muted small">Explicația scorului nu este disponibilă (backend fără risk_factors).</div>`;
   }
+  const mitreFactors = incident.mitre && Array.isArray(incident.mitre.factors) ? incident.mitre.factors : [];
   const total = factors.reduce((sum, f) => sum + (Number(f.points) || 0), 0);
   const items = factors
-    .map((f) => {
+    .map((f, i) => {
       const pts = Number(f.points) || 0;
       const badgeClass = pts < 0 ? "text-bg-success" : "text-bg-dark";
+      const mf = mitreFactors.find((x) => x.index === i) || {};
+      const detailRows = Array.isArray(f.details) ? f.details : [];
       const details =
-        Array.isArray(f.details) && f.details.length > 0
-          ? `<ul class="mb-0 mt-1 ps-3 text-muted">${f.details.map((d) => `<li>${escapeHtml(d)}</li>`).join("")}</ul>`
+        detailRows.length > 0
+          ? `<ul class="mb-0 mt-1 ps-3 text-muted">${detailRows
+              .map((d, j) => `<li>${escapeHtml(d)}${renderMitreBadges(Array.isArray(mf.details) ? mf.details[j] : null)}</li>`)
+              .join("")}</ul>`
           : "";
       return `<li class="list-group-item small d-flex justify-content-between align-items-start gap-2">
-        <div class="text-start">${escapeHtml(f.description || f.code || "")}${details}</div>
+        <div class="text-start">${escapeHtml(f.description || f.code || "")}${renderMitreBadges(mf.techniques)}${details}</div>
         <span class="badge ${badgeClass} flex-shrink-0">${pts > 0 ? "+" : ""}${escapeHtml(pts)}</span>
       </li>`;
     })
@@ -552,6 +623,9 @@ function buildMockReport(incident) {
     "",
     "## De ce acest scor",
     ...factors.map((f) => `- ${f.points >= 0 ? "+" : ""}${f.points} ${f.description}`),
+    "",
+    "## MITRE ATT&CK (orientativ, MOCK)",
+    ...((incident.mitre && incident.mitre.techniques) || []).map((t) => `- ${t.id} ${t.name} (${t.tactic})`),
     "",
     "## Cronologie",
     ...events.map((e) => `- ${e.timestamp} ${e.event_type} ${e.document_id} (${e.username || "-"} / ${e.process_name || "-"} / IP ${e.source_ip || "local sau necunoscut"})`),

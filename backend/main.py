@@ -226,6 +226,9 @@ app.include_router(create_incident_report_router(get_db))
 # Recomandare de raspuns (doar recomanda, nu executa nimic): cod separat in recommendation.py
 import recommendation
 
+# Etichete MITRE ATT&CK pentru scorul explicabil (aditiv, doar in detaliul incidentului): cod separat in mitre_attack.py
+import mitre_attack
+
 
 # ==========================================
 # 1. PING
@@ -682,6 +685,7 @@ def get_incident_details(incident_id: int):
     result["source_ips"] = sip.ips_of(events, inc["source_ip"])
     result["events"] = events
     result["recommendation"] = recommendation.build(get_db, result, events)
+    result["mitre"] = mitre_attack.build(result, events)
     return result
 
 
