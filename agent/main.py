@@ -2,6 +2,8 @@
 Pornire:  python -m agent.main            (trimite către BACKEND_URL)
           python -m agent.main --dry-run  (doar afișează JSON, fără server)
           python -m agent.main --local    (creează documente locale, fără sincronizare cu backend-ul)
+          sudo .venv/bin/python -m agent.main   (cu drept de citire pe audit.log: username/process_name prin auditd)
+          --no-auditd  dezactivează sursa auditd (merge doar cu inotify)
 """
 import argparse
 import json
@@ -10,7 +12,7 @@ import os
 import threading
 import time
 
-from agent import client, integrity, monitor, selftest, sync
+from agent import auditd, client, integrity, monitor, selftest, sync
 from agent.generator import REGISTRY, create_honeyfiles, load_registry
 
 HEARTBEAT_SECONDS = 5
@@ -28,6 +30,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true", help="doar afișează evenimentele")
     parser.add_argument("--local", action="store_true", help="documente create local, fără sync cu backend")
+    parser.add_argument("--no-auditd", action="store_true", help="nu folosi auditd (doar inotify)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -37,6 +40,7 @@ def main():
     if not local:
         sync.sync_documents()  # prima sincronizare, înainte de pornirea monitorului
     selftest.ensure_file()
+    auditd.start(enabled=not args.no_auditd)  # opțional: completează username/process_name
 
     if args.dry_run:
         emit = lambda ev: print(json.dumps(ev), flush=True)
